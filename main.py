@@ -1,8 +1,7 @@
-"""Unified launcher for the BLANK STORE website (port 3000) and Discord bot."""
+"""Unified launcher for the BLANK STORE website and Discord bot."""
 
 import os
 import secrets
-import shutil
 import signal
 import sqlite3
 import subprocess
@@ -32,6 +31,17 @@ def load_env_into_process() -> dict[str, str]:
                 env_map[key] = value
                 os.environ.setdefault(key, value)
     return env_map
+
+
+def get_server_port(env_map: dict[str, str]) -> int:
+    raw = (env_map.get("PORT") or env_map.get("SERVER_PORT") or "3000").strip()
+    try:
+        port = int(raw)
+        if 1 <= port <= 65535:
+            return port
+    except ValueError:
+        pass
+    return 3000
 
 
 def ensure_session_secret_in_env() -> None:
@@ -85,11 +95,15 @@ def read_runtime_bot_state(db_path: Path) -> tuple[str, str]:
     return token, restart_ts
 
 
+WEB_SCRIPT = ROOT_DIR / "web_server.py"
+
+
 def start_web_server() -> subprocess.Popen:
     env = load_env_into_process()
-    npx_bin = shutil.which("npx") or "npx"
-    print("[launcher] Starting BLANK STORE web server on port 3000...")
-    return subprocess.Popen([npx_bin, "tsx", "server.ts"], cwd=str(ROOT_DIR), env=env)
+    port = get_server_port(env)
+    env["PORT"] = str(port)
+    print(f"[launcher] Starting BLANK STORE Python HTML/CSS/JS web server on port {port}...")
+    return subprocess.Popen([sys.executable, str(WEB_SCRIPT)], cwd=str(ROOT_DIR), env=env)
 
 
 def start_discord_bot(token: str) -> subprocess.Popen:
@@ -114,13 +128,9 @@ def terminate_process(proc: Optional[subprocess.Popen], label: str) -> None:
 def main() -> None:
     ensure_session_secret_in_env()
     env_map = load_env_into_process()
+    port = get_server_port(env_map)
     db_name = Path(env_map.get("SHOP_DATABASE", "blank_store.sqlite3")).name
     db_path = ROOT_DIR / db_name
-
-    if not (ROOT_DIR / "node_modules").is_dir():
-        npm_bin = shutil.which("npm") or "npm"
-        print("[launcher] Installing Node dependencies...")
-        subprocess.run([npm_bin, "install"], cwd=str(ROOT_DIR), check=True)
 
     stopping = False
 
@@ -176,8 +186,8 @@ def main() -> None:
                 active_token = ""
                 if not bot_notice_printed:
                     print(
-                        "[launcher] Web portal is live on port 3000. "
-                        "Configure DISCORD_TOKEN in Admin Console -> Bot & Env Config to launch the Discord bot automatically."
+                        f"[launcher] Web portal is live on port {port}. "
+                        "Configure DISCORD_TOKEN in Admin Console -> Bot & Env Config (or .env) to launch the Discord bot."
                     )
                     bot_notice_printed = True
 

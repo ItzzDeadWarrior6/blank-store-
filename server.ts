@@ -41,7 +41,8 @@ import {
   verifyPassword,
 } from './server/security.ts';
 
-const PORT = 3000;
+const rawPort = Number(process.env.PORT || process.env.SERVER_PORT || 3000);
+const PORT = Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : 3000;
 const MAX_CART_QUANTITY = 25;
 const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
 const BACKUPS_DIR = path.resolve(process.cwd(), 'backups');
