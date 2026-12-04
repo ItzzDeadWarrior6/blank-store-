@@ -45,9 +45,15 @@ ALL_PERMISSIONS = [
 ]
 
 MAX_CART_QUANTITY = 25
-MAX_JSON_BODY_BYTES = 4 * 1024 * 1024  # 4 MB
+MAX_JSON_BODY_BYTES = 8 * 1024 * 1024  # 8 MB
 TOKEN_TTL_MS = 8 * 60 * 60 * 1000  # 8 hours
 DISCORD_API_BASE = "https://discord.com/api/v10"
+VALID_CRYPTO_METHODS = {"LTC", "BTC", "ETH", "SOL"}
+VALID_CHECKOUT_METHODS = {"LTC", "BTC", "ETH", "SOL", "STRIPE"}
+ZERO_DECIMAL_CURRENCIES = {
+    "bif", "clp", "djf", "gnf", "jpy", "kmf", "krw", "mga",
+    "pyg", "rwf", "ugx", "vnd", "vuv", "xaf", "xof", "xpf",
+}
 SNOWFLAKE_RE = re.compile(r"^\d{15,22}$")
 VOUCHER_CODE_RE = re.compile(r"^[A-Z0-9-]{2,32}$")
 BACKUP_FILENAME_RE = re.compile(
@@ -290,6 +296,7 @@ def init_database() -> None:
         for alter_sql in (
             "ALTER TABLE products ADD COLUMN delivery_type TEXT NOT NULL DEFAULT 'automatic'",
             "ALTER TABLE products ADD COLUMN manual_stock INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE orders ADD COLUMN receipt_posted INTEGER DEFAULT 0",
         ):
             try:
                 conn.execute(alter_sql)
@@ -306,6 +313,17 @@ def init_database() -> None:
                 or "Contact staff for payment instructions, then submit your payment reference.",
             ),
             ("owner_discord_id", (os.environ.get("OWNER_DISCORD_ID") or "").strip()),
+            ("ltc_address", (os.environ.get("LTC_ADDRESS") or "").strip()),
+            ("btc_address", (os.environ.get("BTC_ADDRESS") or "").strip()),
+            ("eth_address", (os.environ.get("ETH_ADDRESS") or "").strip()),
+            ("sol_address", (os.environ.get("SOL_ADDRESS") or "").strip()),
+            ("stripe_secret_key", (os.environ.get("STRIPE_SECRET_KEY") or "").strip()),
+            ("stripe_publishable_key", (os.environ.get("STRIPE_PUBLISHABLE_KEY") or "").strip()),
+            ("stripe_webhook_secret", (os.environ.get("STRIPE_WEBHOOK_SECRET") or "").strip()),
+            (
+                "stripe_currency",
+                (os.environ.get("STRIPE_CURRENCY") or "usd").strip().lower() or "usd",
+            ),
             ("discord_guild_id", (os.environ.get("GUILD_ID") or "").strip()),
             ("discord_staff_role_id", (os.environ.get("STAFF_ROLE_ID") or "").strip()),
             ("discord_verified_role_id", (os.environ.get("VERIFIED_ROLE_ID") or "").strip()),
@@ -436,9 +454,32 @@ def init_database() -> None:
         conn.commit()
 
 
-def get_shop_settings(conn: sqlite3.Connection) -> dict[str, str]:
+def normalize_stripe_currency(raw: Optional[str]) -> str:
+    cleaned = (raw or "").strip().lower()
+    return cleaned if re.fullmatch(r"[a-z]{3}", cleaned) else "usd"
+
+
+def get_stripe_secrets(conn: sqlite3.Connection) -> dict[str, str]:
     rows = conn.execute("SELECT key, value FROM shop_settings").fetchall()
     m = {r["key"]: r["value"] for r in rows}
+    raw_secret = (m.get("stripe_secret_key") or os.environ.get("STRIPE_SECRET_KEY") or "").strip()
+    secret_key = raw_secret if (raw_secret and raw_secret != "PASTE_STRIPE_SECRET_KEY_HERE") else ""
+    pub_key = (m.get("stripe_publishable_key") or os.environ.get("STRIPE_PUBLISHABLE_KEY") or "").strip()
+    raw_wh = (m.get("stripe_webhook_secret") or os.environ.get("STRIPE_WEBHOOK_SECRET") or "").strip()
+    webhook_secret = raw_wh if (raw_wh and raw_wh != "PASTE_STRIPE_WEBHOOK_SECRET_HERE") else ""
+    currency = normalize_stripe_currency(m.get("stripe_currency") or os.environ.get("STRIPE_CURRENCY"))
+    return {
+        "secretKey": secret_key,
+        "publishableKey": pub_key,
+        "webhookSecret": webhook_secret,
+        "currency": currency,
+    }
+
+
+def get_shop_settings(conn: sqlite3.Connection) -> dict[str, Any]:
+    rows = conn.execute("SELECT key, value FROM shop_settings").fetchall()
+    m = {r["key"]: r["value"] for r in rows}
+    stripe = get_stripe_secrets(conn)
     return {
         "shopName": m.get("shop_name") or SHOP_NAME,
         "logoUrl": m.get("logo_url") or "",
@@ -447,6 +488,15 @@ def get_shop_settings(conn: sqlite3.Connection) -> dict[str, str]:
         or "Contact staff for payment instructions, then submit your payment reference.",
         "ownerDiscordId": m.get("owner_discord_id")
         or (os.environ.get("OWNER_DISCORD_ID") or "").strip(),
+        "cryptoAddresses": {
+            "LTC": (m.get("ltc_address") or os.environ.get("LTC_ADDRESS") or "").strip(),
+            "BTC": (m.get("btc_address") or os.environ.get("BTC_ADDRESS") or "").strip(),
+            "ETH": (m.get("eth_address") or os.environ.get("ETH_ADDRESS") or "").strip(),
+            "SOL": (m.get("sol_address") or os.environ.get("SOL_ADDRESS") or "").strip(),
+        },
+        "stripeEnabled": bool(stripe["secretKey"]),
+        "stripePublishableKey": stripe["publishableKey"],
+        "stripeCurrency": stripe["currency"],
     }
 
 
@@ -456,6 +506,11 @@ def get_runtime_bot_config(conn: sqlite3.Connection) -> dict[str, Any]:
     raw_token = (m.get("discord_token") or os.environ.get("DISCORD_TOKEN") or "").strip()
     token_ok = bool(raw_token and raw_token != "PASTE_BOT_TOKEN_HERE")
     token_hint = f"Configured (ends in ...{raw_token[-4:]})" if token_ok else "Not configured"
+    stripe = get_stripe_secrets(conn)
+    sk_ok = bool(stripe["secretKey"])
+    sk_hint = f"Configured (ends in ...{stripe['secretKey'][-4:]})" if sk_ok else "Not configured"
+    wh_ok = bool(stripe["webhookSecret"])
+    wh_hint = f"Configured (ends in ...{stripe['webhookSecret'][-4:]})" if wh_ok else "Optional · Not configured"
     return {
         "shopName": m.get("shop_name") or os.environ.get("SHOP_NAME") or SHOP_NAME,
         "currency": m.get("currency") or os.environ.get("SHOP_CURRENCY") or SHOP_CURRENCY,
@@ -463,6 +518,16 @@ def get_runtime_bot_config(conn: sqlite3.Connection) -> dict[str, Any]:
         or os.environ.get("PAYMENT_INSTRUCTIONS")
         or "Contact staff for payment instructions, then submit your payment reference.",
         "ownerDiscordId": (m.get("owner_discord_id") or os.environ.get("OWNER_DISCORD_ID") or "").strip(),
+        "ltcAddress": (m.get("ltc_address") or os.environ.get("LTC_ADDRESS") or "").strip(),
+        "btcAddress": (m.get("btc_address") or os.environ.get("BTC_ADDRESS") or "").strip(),
+        "ethAddress": (m.get("eth_address") or os.environ.get("ETH_ADDRESS") or "").strip(),
+        "solAddress": (m.get("sol_address") or os.environ.get("SOL_ADDRESS") or "").strip(),
+        "stripePublishableKey": stripe["publishableKey"],
+        "stripeCurrency": stripe["currency"],
+        "stripeSecretConfigured": sk_ok,
+        "stripeSecretHint": sk_hint,
+        "stripeWebhookConfigured": wh_ok,
+        "stripeWebhookHint": wh_hint,
         "guildId": (m.get("discord_guild_id") or os.environ.get("GUILD_ID") or "").strip(),
         "staffRoleId": (m.get("discord_staff_role_id") or os.environ.get("STAFF_ROLE_ID") or "").strip(),
         "verifiedRoleId": (m.get("discord_verified_role_id") or os.environ.get("VERIFIED_ROLE_ID") or "").strip(),
@@ -1035,6 +1100,283 @@ def parse_json_list(raw: str) -> list[str]:
     return []
 
 
+# ---------------- Stripe REST & Order Fulfillment Helpers ----------------
+
+
+def verify_stripe_webhook_signature(raw_body: bytes, sig_header: str, secret: str) -> bool:
+    if not sig_header or not secret or not raw_body:
+        return False
+    timestamp = ""
+    signatures: list[str] = []
+    for part in sig_header.split(","):
+        part = part.strip()
+        if "=" not in part:
+            continue
+        k, v = part.split("=", 1)
+        k = k.strip()
+        v = v.strip()
+        if k == "t":
+            timestamp = v
+        elif k == "v1" and v:
+            signatures.append(v)
+    if not timestamp.isdigit() or not signatures:
+        return False
+    if abs(int(time.time()) - int(timestamp)) > 300:
+        return False
+    signed_payload = f"{timestamp}.".encode("utf-8") + raw_body
+    expected_hex = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
+    for sig in signatures:
+        if re.fullmatch(r"[a-fA-F0-9]{64}", sig) and hmac.compare_digest(expected_hex, sig.lower()):
+            return True
+    return False
+
+
+def create_stripe_checkout_session(
+    secret_key: str,
+    currency: str,
+    origin: str,
+    order_id: int,
+    shop_name: str,
+    customer_username: str,
+    total: float,
+    items_summary: str,
+) -> tuple[str, str]:
+    curr = normalize_stripe_currency(currency)
+    mult = 1 if curr in ZERO_DECIMAL_CURRENCIES else 100
+    unit_amount = int(round(float(total) * mult))
+    if unit_amount <= 0:
+        raise ValueError("Stripe Checkout requires an order total greater than 0.")
+
+    params = {
+        "mode": "payment",
+        "payment_method_types[0]": "card",
+        "success_url": f"{origin}/?stripe_success=1&order_id={order_id}&session_id={{CHECKOUT_SESSION_ID}}",
+        "cancel_url": f"{origin}/?stripe_cancel=1&order_id={order_id}",
+        "client_reference_id": str(order_id),
+        "metadata[order_id]": str(order_id),
+        "metadata[customer_username]": customer_username[:100],
+        "line_items[0][quantity]": "1",
+        "line_items[0][price_data][currency]": curr,
+        "line_items[0][price_data][unit_amount]": str(unit_amount),
+        "line_items[0][price_data][product_data][name]": f"{shop_name} · Order #{order_id}"[:120],
+    }
+    if items_summary:
+        params["line_items[0][price_data][product_data][description]"] = re.sub(
+            r"\s+", " ", items_summary
+        ).strip()[:220]
+
+    body_bytes = urllib.parse.urlencode(params).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.stripe.com/v1/checkout/sessions",
+        data=body_bytes,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {secret_key}",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "User-Agent": "BlankStoreStripe/1.0",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12.0) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as err:
+        raw_err = err.read().decode("utf-8", errors="replace")
+        try:
+            err_json = json.loads(raw_err)
+            msg = err_json.get("error", {}).get("message") or f"Stripe error ({err.code})."
+        except Exception:
+            msg = f"Stripe rejected Checkout Session ({err.code})."
+        raise ValueError(msg)
+    except Exception as exc:
+        raise ValueError(f"Unable to reach Stripe API: {exc}")
+
+    sid = str(payload.get("id") or "")
+    url = str(payload.get("url") or "")
+    if not sid or not url:
+        raise ValueError("Stripe did not return a valid Checkout Session URL.")
+    return sid, url
+
+
+def retrieve_stripe_checkout_session(secret_key: str, session_id: str) -> dict[str, Any]:
+    req = urllib.request.Request(
+        f"https://api.stripe.com/v1/checkout/sessions/{urllib.parse.quote(session_id, safe='')}",
+        method="GET",
+        headers={
+            "Authorization": f"Bearer {secret_key}",
+            "User-Agent": "BlankStoreStripe/1.0",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12.0) as resp:
+            return json.loads(resp.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as err:
+        raw_err = err.read().decode("utf-8", errors="replace")
+        try:
+            err_json = json.loads(raw_err)
+            msg = err_json.get("error", {}).get("message") or f"Stripe verify error ({err.code})."
+        except Exception:
+            msg = f"Stripe session lookup failed ({err.code})."
+        raise ValueError(msg)
+    except Exception as exc:
+        raise ValueError(f"Unable to reach Stripe API: {exc}")
+
+
+def fulfill_order_by_id(
+    conn: sqlite3.Connection,
+    order_id: int,
+    actor_label: str,
+    actor_type: str,
+    payment_ref_override: str = "",
+    ip_address: str = "",
+) -> dict[str, Any]:
+    order = conn.execute(
+        "SELECT id, status, user_id, web_user_id, customer_username, order_type, total FROM orders WHERE id = ?",
+        (order_id,),
+    ).fetchone()
+    if not order:
+        return {"ok": False, "statusCode": 404, "error": "Order not found."}
+    if order["status"] == "completed":
+        return {"ok": True, "alreadyCompleted": True, "deliveredCount": 0}
+    if order["status"] not in ("awaiting_payment", "payment_submitted", "ticket_open"):
+        return {
+            "ok": False,
+            "statusCode": 400,
+            "error": f"Order cannot be approved from status: {order['status']}",
+        }
+
+    target_did: Optional[str] = None
+    if order["web_user_id"]:
+        wu = conn.execute(
+            "SELECT discord_user_id FROM web_users WHERE id = ?", (order["web_user_id"],)
+        ).fetchone()
+        if wu:
+            target_did = wu["discord_user_id"]
+    elif len(str(order["user_id"])) >= 15:
+        target_did = str(order["user_id"])
+
+    items = conn.execute(
+        """
+        SELECT oi.product_id, oi.product_name, oi.quantity,
+               COALESCE(p.delivery_type, 'automatic') as delivery_type
+        FROM order_items oi
+        LEFT JOIN products p ON p.id = oi.product_id
+        WHERE oi.order_id = ?
+        """,
+        (order_id,),
+    ).fetchall()
+    has_manual = order["order_type"] == "manual_ticket" or any(
+        it["delivery_type"] == "manual" for it in items
+    )
+
+    selected_stock: list[tuple[int, str]] = []
+    manual_deductions: list[tuple[int, str, int]] = []
+    for it in items:
+        if it["product_id"] <= 0:
+            continue
+        if it["delivery_type"] == "manual":
+            prow = conn.execute(
+                "SELECT COALESCE(manual_stock, 0) as cnt FROM products WHERE id = ?",
+                (it["product_id"],),
+            ).fetchone()
+            avail = int(prow["cnt"]) if prow else 0
+            if avail < it["quantity"]:
+                return {
+                    "ok": False,
+                    "statusCode": 400,
+                    "error": f"Insufficient manual stock for {it['product_name']} (need {it['quantity']}, have {avail}).",
+                }
+            manual_deductions.append((it["product_id"], it["product_name"], it["quantity"]))
+            continue
+
+        srows = conn.execute(
+            "SELECT id, item FROM stock WHERE product_id = ? AND order_id IS NULL ORDER BY id ASC LIMIT ?",
+            (it["product_id"], it["quantity"]),
+        ).fetchall()
+        if len(srows) < it["quantity"]:
+            return {
+                "ok": False,
+                "statusCode": 400,
+                "error": f"Insufficient stock for {it['product_name']}. Add stock first.",
+            }
+        for sr in srows:
+            selected_stock.append((sr["id"], sr["item"]))
+
+    delivered_items: list[str] = []
+    delivered_count = 0
+    for sid, sval in selected_stock:
+        conn.execute("UPDATE stock SET order_id = ? WHERE id = ? AND order_id IS NULL", (order_id, sid))
+        delivered_items.append(sval)
+        delivered_count += 1
+    for pid, _pname, qty in manual_deductions:
+        conn.execute(
+            "UPDATE products SET manual_stock = manual_stock - ? WHERE id = ? AND COALESCE(manual_stock, 0) >= ?",
+            (qty, pid, qty),
+        )
+        delivered_count += qty
+
+    if payment_ref_override:
+        conn.execute(
+            "UPDATE orders SET status = 'completed', payment_method = 'STRIPE', payment_reference = ?, updated_at = ? WHERE id = ?",
+            (payment_ref_override[:200], now_iso(), order_id),
+        )
+    else:
+        conn.execute(
+            "UPDATE orders SET status = 'completed', updated_at = ? WHERE id = ?",
+            (now_iso(), order_id),
+        )
+    conn.commit()
+
+    log_security_event(
+        conn,
+        actor_label,
+        actor_type,
+        "STRIPE_PAYMENT_VERIFIED" if payment_ref_override else "ORDER_APPROVE",
+        f"Approved order #{order_id} ({delivered_count} units)",
+        ip_address,
+    )
+    s = get_shop_settings(conn)
+    dm_parts = []
+    if delivered_items:
+        dm_parts.append("**Delivered Items:**\n" + "\n".join(f"`{x}`" for x in delivered_items))
+    if has_manual:
+        dm_parts.append(
+            f"**Manual Delivery Instructions:**\n{build_manual_delivery_note(s['ownerDiscordId'])}"
+        )
+    if not dm_parts:
+        dm_parts.append("Your order is marked **PAID** and completed.")
+    send_discord_dm(
+        conn,
+        target_did,
+        {
+            "title": f"{s['shopName']} · Order #{order_id} PAID & Completed",
+            "description": "\n\n".join(dm_parts)[:3800],
+            "color": 0x10B981,
+            "fields": [
+                {"name": "Invoice", "value": f"INV-{str(order_id).zfill(5)}", "inline": True},
+                {"name": "Stamp", "value": "PAID", "inline": True},
+                {"name": "Total", "value": f"{s['currency']}{float(order['total']):.2f}", "inline": True},
+            ],
+        },
+    )
+    post_log_embed(
+        conn,
+        {
+            "title": (
+                f"Stripe Payment Verified · Order #{order_id}"
+                if payment_ref_override
+                else f"Order #{order_id} Approved & Delivered"
+            ),
+            "color": 0x10B981,
+            "fields": [
+                {"name": "Customer", "value": order["customer_username"] or "Member", "inline": True},
+                {"name": "Verified By", "value": actor_label, "inline": True},
+                {"name": "Units Delivered", "value": str(delivered_count), "inline": True},
+            ],
+        },
+    )
+    return {"ok": True, "deliveredCount": delivered_count}
+
+
 # ---------------- HTTP Request Handler ----------------
 
 
@@ -1102,10 +1444,21 @@ class StoreHandler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(data)
 
-    def read_json_body(self) -> Optional[dict[str, Any]]:
+    def get_public_origin(self) -> str:
+        raw_proto = (self.headers.get("X-Forwarded-Proto") or "http").split(",")[0].strip().lower()
+        proto = "https" if raw_proto == "https" else "http"
+        raw_host = (
+            self.headers.get("X-Forwarded-Host")
+            or self.headers.get("Host")
+            or f"localhost:{PORT}"
+        ).split(",")[0].strip()
+        safe_host = raw_host if re.fullmatch(r"[a-zA-Z0-9._:-]+", raw_host) else f"localhost:{PORT}"
+        return f"{proto}://{safe_host}"
+
+    def read_raw_body(self) -> Optional[bytes]:
         raw_len = self.headers.get("Content-Length")
         if not raw_len:
-            return {}
+            return b""
         try:
             length = int(raw_len)
         except ValueError:
@@ -1114,7 +1467,12 @@ class StoreHandler(BaseHTTPRequestHandler):
         if length < 0 or length > MAX_JSON_BODY_BYTES:
             self.send_json(413, {"error": "Request body too large."})
             return None
-        raw = self.rfile.read(length) if length > 0 else b""
+        return self.rfile.read(length) if length > 0 else b""
+
+    def read_json_body(self) -> Optional[dict[str, Any]]:
+        raw = self.read_raw_body()
+        if raw is None:
+            return None
         if not raw:
             return {}
         try:
@@ -1277,10 +1635,65 @@ class StoreHandler(BaseHTTPRequestHandler):
             self.send_json(404, {"error": "Not found."})
             return
 
+        if method == "POST" and path == "/api/webhooks/stripe":
+            raw_body = self.read_raw_body()
+            if raw_body is None:
+                return
+            self.handle_stripe_webhook(raw_body, ip)
+            return
+
         body = self.read_json_body()
         if body is None:
             return
         self.handle_api_mutation(method, path, body)
+
+    def handle_stripe_webhook(self, raw_body: bytes, ip: str) -> None:
+        with DB_WRITE_LOCK, get_conn() as conn:
+            stripe_sec = get_stripe_secrets(conn)
+            wh_secret = stripe_sec["webhookSecret"]
+            if not wh_secret:
+                self.send_json(400, {"error": "Stripe webhook secret is not configured."})
+                return
+            sig_hdr = self.headers.get("Stripe-Signature", "")
+            if not verify_stripe_webhook_signature(raw_body, sig_hdr, wh_secret):
+                self.send_json(400, {"error": "Invalid Stripe webhook signature."})
+                return
+            try:
+                event = json.loads(raw_body.decode("utf-8"))
+            except Exception:
+                self.send_json(400, {"error": "Malformed webhook JSON payload."})
+                return
+
+            etype = str(event.get("type") or "")
+            if etype in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
+                sess = (event.get("data") or {}).get("object") or {}
+                if str(sess.get("payment_status") or "").lower() == "paid":
+                    meta = sess.get("metadata") or {}
+                    sid = str(sess.get("id") or "").strip()
+                    oid_raw = meta.get("order_id") or sess.get("client_reference_id") or 0
+                    try:
+                        oid = int(oid_raw)
+                    except (TypeError, ValueError):
+                        oid = 0
+                    if oid <= 0 and sid:
+                        found = conn.execute(
+                            "SELECT id FROM orders WHERE stripe_session_id = ?", (sid,)
+                        ).fetchone()
+                        if found:
+                            oid = int(found["id"])
+                    if oid > 0:
+                        pay_ref = str(sess.get("payment_intent") or sid or "STRIPE_PAID")[:180]
+                        res = fulfill_order_by_id(conn, oid, "Stripe Webhook", "system", pay_ref, ip)
+                        if not res.get("ok") and not res.get("alreadyCompleted"):
+                            log_security_event(
+                                conn,
+                                "Stripe Webhook",
+                                "system",
+                                "STRIPE_FULFILL_WARN",
+                                f"Webhook paid order #{oid} failed delivery: {res.get('error')}",
+                                ip,
+                            )
+            self.send_json(200, {"received": True})
 
     # ---------------- GET Handlers ----------------
 
@@ -1302,6 +1715,10 @@ class StoreHandler(BaseHTTPRequestHandler):
                         "currency": s["currency"],
                         "paymentInstructions": s["paymentInstructions"],
                         "ownerDiscordId": s["ownerDiscordId"],
+                        "cryptoAddresses": s["cryptoAddresses"],
+                        "stripeEnabled": s["stripeEnabled"],
+                        "stripePublishableKey": s["stripePublishableKey"],
+                        "stripeCurrency": s["stripeCurrency"],
                         "discordConnected": discord_ok,
                     },
                 )
@@ -1389,7 +1806,7 @@ class StoreHandler(BaseHTTPRequestHandler):
                 orders = conn.execute(
                     """
                     SELECT id, order_type, total, discount_code, discount_amount, status,
-                           payment_reference, channel_id, notes, created_at, updated_at
+                           payment_reference, payment_method, stripe_session_id, channel_id, notes, created_at, updated_at
                     FROM orders
                     WHERE web_user_id = ?
                     ORDER BY id DESC
@@ -1430,7 +1847,7 @@ class StoreHandler(BaseHTTPRequestHandler):
                 order = conn.execute(
                     """
                     SELECT id, customer_username, order_type, total, discount_code, discount_amount,
-                           status, payment_reference, notes, created_at, updated_at
+                           status, payment_reference, payment_method, stripe_session_id, notes, created_at, updated_at
                     FROM orders WHERE id = ? AND web_user_id = ?
                     """,
                     (oid, cust["id"]),
@@ -1632,7 +2049,7 @@ class StoreHandler(BaseHTTPRequestHandler):
                     for r in conn.execute(
                         """
                         SELECT id, customer_username, order_type, total, discount_code, discount_amount,
-                               status, payment_reference, channel_id, notes, created_at, updated_at
+                               status, payment_reference, payment_method, channel_id, notes, created_at, updated_at
                         FROM orders ORDER BY id DESC LIMIT 200
                         """
                     ).fetchall()
@@ -1740,6 +2157,16 @@ class StoreHandler(BaseHTTPRequestHandler):
                             "currency": cfg["currency"],
                             "paymentInstructions": cfg["paymentInstructions"],
                             "ownerDiscordId": cfg["ownerDiscordId"],
+                            "ltcAddress": cfg["ltcAddress"],
+                            "btcAddress": cfg["btcAddress"],
+                            "ethAddress": cfg["ethAddress"],
+                            "solAddress": cfg["solAddress"],
+                            "stripePublishableKey": cfg["stripePublishableKey"],
+                            "stripeCurrency": cfg["stripeCurrency"],
+                            "stripeSecretConfigured": cfg["stripeSecretConfigured"],
+                            "stripeSecretHint": cfg["stripeSecretHint"],
+                            "stripeWebhookConfigured": cfg["stripeWebhookConfigured"],
+                            "stripeWebhookHint": cfg["stripeWebhookHint"],
                             "guildId": cfg["guildId"],
                             "staffRoleId": cfg["staffRoleId"],
                             "verifiedRoleId": cfg["verifiedRoleId"],
@@ -2077,8 +2504,45 @@ class StoreHandler(BaseHTTPRequestHandler):
                     return
                 mode = "manual_ticket" if body.get("mode") == "manual_ticket" else "auto_buy"
                 disc_code = str(body.get("discountCode") or "").strip().upper()
+                raw_method = str(body.get("paymentMethod") or "").strip().upper()
                 pay_ref = str(body.get("paymentReference") or "").strip()[:200]
                 notes = str(body.get("notes") or "").strip()[:500]
+
+                if mode == "auto_buy" and raw_method not in VALID_CHECKOUT_METHODS:
+                    self.send_json(
+                        400,
+                        {
+                            "error": "Please select a payment method (LTC, BTC, ETH, SOL, or Stripe Card) before checking out."
+                        },
+                    )
+                    return
+
+                resolved_method = (
+                    raw_method
+                    if raw_method in VALID_CHECKOUT_METHODS
+                    else ("MANUAL_TICKET" if mode == "manual_ticket" else "")
+                )
+
+                s_snap = get_shop_settings(conn)
+                stripe_sec = get_stripe_secrets(conn)
+                if resolved_method == "STRIPE" and not stripe_sec["secretKey"]:
+                    self.send_json(
+                        400,
+                        {
+                            "error": "Stripe is not configured yet. Add STRIPE_SECRET_KEY in .env or Admin → Bot & Env Config."
+                        },
+                    )
+                    return
+                if resolved_method in VALID_CRYPTO_METHODS:
+                    addrs = s_snap["cryptoAddresses"]
+                    if not addrs.get(resolved_method) and any(addrs.values()):
+                        self.send_json(
+                            400,
+                            {
+                                "error": f"{resolved_method} wallet address is not configured yet. Select a configured coin or contact staff."
+                            },
+                        )
+                        return
 
                 cart_items = [
                     dict(r)
@@ -2169,7 +2633,7 @@ class StoreHandler(BaseHTTPRequestHandler):
                         discount_amount,
                         status,
                         pay_ref,
-                        "manual_ticket" if mode == "manual_ticket" else "auto_buy",
+                        resolved_method,
                         notes,
                         ts,
                         ts,
@@ -2195,6 +2659,42 @@ class StoreHandler(BaseHTTPRequestHandler):
                     for i in cart_items
                 )
 
+                checkout_url = ""
+                stripe_session_id = ""
+                if resolved_method == "STRIPE":
+                    try:
+                        stripe_session_id, checkout_url = create_stripe_checkout_session(
+                            stripe_sec["secretKey"],
+                            stripe_sec["currency"],
+                            self.get_public_origin(),
+                            order_id,
+                            s["shopName"],
+                            cust["username"],
+                            total,
+                            items_summary,
+                        )
+                        conn.execute(
+                            "UPDATE orders SET stripe_session_id = ?, updated_at = ? WHERE id = ?",
+                            (stripe_session_id, now_iso(), order_id),
+                        )
+                        conn.commit()
+                    except ValueError as exc:
+                        for item in cart_items:
+                            conn.execute(
+                                "INSERT OR REPLACE INTO carts (user_id, product_id, quantity) VALUES (?, ?, ?)",
+                                (cust["id"], item["product_id"], item["quantity"]),
+                            )
+                        if valid_code:
+                            conn.execute(
+                                "UPDATE discounts SET uses = MAX(0, uses - 1) WHERE code = ?",
+                                (valid_code,),
+                            )
+                        conn.execute("DELETE FROM order_items WHERE order_id = ?", (order_id,))
+                        conn.execute("DELETE FROM orders WHERE id = ?", (order_id,))
+                        conn.commit()
+                        self.send_json(400, {"error": str(exc)})
+                        return
+
                 channel_id = None
                 dispatched = False
                 if mode == "manual_ticket":
@@ -2212,8 +2712,17 @@ class StoreHandler(BaseHTTPRequestHandler):
                             "color": 0x10B981,
                             "fields": [
                                 {"name": "Customer", "value": cust["username"], "inline": True},
+                                {"name": "Payment Method", "value": resolved_method, "inline": True},
                                 {"name": "Total", "value": f"{s['currency']}{total:.2f}", "inline": True},
-                                {"name": "Payment Ref", "value": pay_ref or "Awaiting reference", "inline": True},
+                                {
+                                    "name": "Payment Ref",
+                                    "value": (
+                                        f"Stripe Session {stripe_session_id}"
+                                        if resolved_method == "STRIPE"
+                                        else (pay_ref or "Awaiting reference")
+                                    ),
+                                    "inline": True,
+                                },
                                 {"name": "Items", "value": items_summary[:1000]},
                             ],
                         },
@@ -2233,6 +2742,7 @@ class StoreHandler(BaseHTTPRequestHandler):
                         "color": 0x3B82F6,
                         "fields": [
                             {"name": "Invoice", "value": inv_num, "inline": True},
+                            {"name": "Payment Method", "value": resolved_method, "inline": True},
                             {"name": "Status Stamp", "value": "UNPAID (Pending Verification)", "inline": True},
                             {"name": "Total", "value": f"{s['currency']}{total:.2f}", "inline": True},
                             {"name": "Items", "value": items_summary[:1000]},
@@ -2246,13 +2756,125 @@ class StoreHandler(BaseHTTPRequestHandler):
                     {
                         "orderId": order_id,
                         "mode": mode,
+                        "paymentMethod": resolved_method,
                         "total": total,
                         "channelId": channel_id,
                         "discordDispatched": dispatched,
                         "hasManualDelivery": has_manual,
                         "manualDeliveryNote": manual_note,
+                        "checkoutUrl": checkout_url,
+                        "stripeSessionId": stripe_session_id,
                     },
                 )
+                return
+
+            m_stripe_sess = re.fullmatch(r"/api/customer/orders/(\d+)/stripe-session", path)
+            if method == "POST" and m_stripe_sess:
+                cust = self.require_customer(conn)
+                if not cust:
+                    return
+                oid = int(m_stripe_sess.group(1))
+                order = conn.execute(
+                    "SELECT id, web_user_id, status, total FROM orders WHERE id = ?", (oid,)
+                ).fetchone()
+                if not order or order["web_user_id"] != cust["id"]:
+                    self.send_json(404, {"error": "Order not found."})
+                    return
+                if order["status"] not in ("awaiting_payment", "ticket_open"):
+                    self.send_json(400, {"error": "This order is no longer awaiting payment."})
+                    return
+                stripe_sec = get_stripe_secrets(conn)
+                if not stripe_sec["secretKey"]:
+                    self.send_json(
+                        400,
+                        {
+                            "error": "Stripe is not configured yet. Add STRIPE_SECRET_KEY in .env or Admin → Bot & Env Config."
+                        },
+                    )
+                    return
+                items = conn.execute(
+                    "SELECT product_name, quantity FROM order_items WHERE order_id = ?", (oid,)
+                ).fetchall()
+                items_summary = ", ".join(f"{it['product_name']} × {it['quantity']}" for it in items)
+                s = get_shop_settings(conn)
+                try:
+                    sid, url = create_stripe_checkout_session(
+                        stripe_sec["secretKey"],
+                        stripe_sec["currency"],
+                        self.get_public_origin(),
+                        oid,
+                        s["shopName"],
+                        cust["username"],
+                        float(order["total"]),
+                        items_summary,
+                    )
+                    conn.execute(
+                        "UPDATE orders SET payment_method = 'STRIPE', stripe_session_id = ?, updated_at = ? WHERE id = ?",
+                        (sid, now_iso(), oid),
+                    )
+                    conn.commit()
+                    self.send_json(200, {"checkoutUrl": url, "sessionId": sid, "paymentMethod": "STRIPE"})
+                except ValueError as exc:
+                    self.send_json(400, {"error": str(exc)})
+                return
+
+            m_stripe_verify = re.fullmatch(r"/api/customer/orders/(\d+)/verify-stripe", path)
+            if method == "POST" and m_stripe_verify:
+                cust = self.require_customer(conn)
+                if not cust:
+                    return
+                oid = int(m_stripe_verify.group(1))
+                order = conn.execute(
+                    "SELECT id, web_user_id, status, stripe_session_id FROM orders WHERE id = ?",
+                    (oid,),
+                ).fetchone()
+                if not order or order["web_user_id"] != cust["id"]:
+                    self.send_json(404, {"error": "Order not found."})
+                    return
+                if order["status"] == "completed":
+                    self.send_json(200, {"ok": True, "status": "completed", "alreadyCompleted": True, "deliveredCount": 0})
+                    return
+                if order["status"] not in ("awaiting_payment", "payment_submitted", "ticket_open"):
+                    self.send_json(400, {"error": f"Order status is {order['status']}."})
+                    return
+                req_sid = str(body.get("sessionId") or "").strip()
+                saved_sid = str(order["stripe_session_id"] or "").strip()
+                sid = saved_sid or req_sid
+                if not sid or (saved_sid and req_sid and req_sid != saved_sid):
+                    self.send_json(400, {"error": "No matching Stripe checkout session found for this order."})
+                    return
+                stripe_sec = get_stripe_secrets(conn)
+                if not stripe_sec["secretKey"]:
+                    self.send_json(
+                        400,
+                        {
+                            "error": "Stripe is not configured yet. Add STRIPE_SECRET_KEY in .env or Admin → Bot & Env Config."
+                        },
+                    )
+                    return
+                try:
+                    sess = retrieve_stripe_checkout_session(stripe_sec["secretKey"], sid)
+                    meta_oid = str((sess.get("metadata") or {}).get("order_id") or sess.get("client_reference_id") or "")
+                    if meta_oid and meta_oid != str(oid):
+                        self.send_json(400, {"error": "Stripe session does not match this order."})
+                        return
+                    pay_status = str(sess.get("payment_status") or "").lower()
+                    if pay_status != "paid":
+                        self.send_json(
+                            400,
+                            {
+                                "error": f'Stripe reports payment status "{pay_status}". Complete payment on the Stripe page first.'
+                            },
+                        )
+                        return
+                    pay_ref = str(sess.get("payment_intent") or sess.get("id") or sid)[:180]
+                    res = fulfill_order_by_id(conn, oid, cust["username"], "customer", pay_ref, ip)
+                    if not res.get("ok"):
+                        self.send_json(int(res.get("statusCode") or 400), {"error": res.get("error") or "Delivery failed."})
+                        return
+                    self.send_json(200, {"ok": True, "status": "completed", "deliveredCount": res["deliveredCount"]})
+                except ValueError as exc:
+                    self.send_json(400, {"error": str(exc)})
                 return
 
             m_payref = re.fullmatch(r"/api/customer/orders/(\d+)/payment-ref", path)
@@ -2262,13 +2884,14 @@ class StoreHandler(BaseHTTPRequestHandler):
                     return
                 oid = int(m_payref.group(1))
                 ref = str(body.get("reference") or "").strip()[:200]
+                raw_method = str(body.get("paymentMethod") or "").strip().upper()
                 if len(ref) < 3:
                     self.send_json(
                         400, {"error": "Valid order ID and payment reference (min 3 chars) required."}
                     )
                     return
                 order = conn.execute(
-                    "SELECT id, web_user_id, status FROM orders WHERE id = ?", (oid,)
+                    "SELECT id, web_user_id, status, payment_method FROM orders WHERE id = ?", (oid,)
                 ).fetchone()
                 if not order or order["web_user_id"] != cust["id"]:
                     self.send_json(404, {"error": "Order not found."})
@@ -2276,9 +2899,23 @@ class StoreHandler(BaseHTTPRequestHandler):
                 if order["status"] not in ("awaiting_payment", "ticket_open"):
                     self.send_json(400, {"error": "This order is not awaiting payment."})
                     return
+                existing_m = str(order["payment_method"] or "").upper()
+                chosen_method = (
+                    raw_method
+                    if raw_method in VALID_CRYPTO_METHODS
+                    else (existing_m if existing_m in VALID_CRYPTO_METHODS else "")
+                )
+                if not chosen_method:
+                    self.send_json(
+                        400,
+                        {
+                            "error": "Please select a cryptocurrency payment method (LTC, BTC, ETH, or SOL) before submitting TXID."
+                        },
+                    )
+                    return
                 conn.execute(
-                    "UPDATE orders SET payment_reference = ?, status = 'payment_submitted', updated_at = ? WHERE id = ?",
-                    (ref, now_iso(), oid),
+                    "UPDATE orders SET payment_reference = ?, payment_method = ?, status = 'payment_submitted', updated_at = ? WHERE id = ?",
+                    (ref, chosen_method, now_iso(), oid),
                 )
                 conn.commit()
                 post_log_embed(
@@ -2288,11 +2925,12 @@ class StoreHandler(BaseHTTPRequestHandler):
                         "color": 0xF59E0B,
                         "fields": [
                             {"name": "Customer", "value": cust["username"], "inline": True},
+                            {"name": "Payment Method", "value": chosen_method, "inline": True},
                             {"name": "Reference", "value": f"`{ref}`", "inline": True},
                         ],
                     },
                 )
-                self.send_json(200, {"ok": True})
+                self.send_json(200, {"ok": True, "paymentMethod": chosen_method})
                 return
 
             if method == "POST" and path == "/api/customer/enquiries":
@@ -2652,141 +3290,14 @@ class StoreHandler(BaseHTTPRequestHandler):
                 if not adm:
                     return
                 oid = int(m_approve.group(1))
-                order = conn.execute(
-                    "SELECT id, status, user_id, web_user_id, customer_username, order_type, total FROM orders WHERE id = ?",
-                    (oid,),
-                ).fetchone()
-                if not order:
-                    self.send_json(404, {"error": "Order not found."})
+                res = fulfill_order_by_id(conn, oid, adm["username"], "admin", "", ip)
+                if not res.get("ok"):
+                    self.send_json(
+                        int(res.get("statusCode") or 400),
+                        {"error": res.get("error") or "Failed to approve order."},
+                    )
                     return
-                if order["status"] not in ("awaiting_payment", "payment_submitted", "ticket_open"):
-                    self.send_json(400, {"error": f"Order cannot be approved from status: {order['status']}"})
-                    return
-
-                target_did: Optional[str] = None
-                if order["web_user_id"]:
-                    wu = conn.execute(
-                        "SELECT discord_user_id FROM web_users WHERE id = ?", (order["web_user_id"],)
-                    ).fetchone()
-                    if wu:
-                        target_did = wu["discord_user_id"]
-                elif len(str(order["user_id"])) >= 15:
-                    target_did = str(order["user_id"])
-
-                items = conn.execute(
-                    """
-                    SELECT oi.product_id, oi.product_name, oi.quantity,
-                           COALESCE(p.delivery_type, 'automatic') as delivery_type
-                    FROM order_items oi
-                    LEFT JOIN products p ON p.id = oi.product_id
-                    WHERE oi.order_id = ?
-                    """,
-                    (oid,),
-                ).fetchall()
-                has_manual = order["order_type"] == "manual_ticket" or any(
-                    it["delivery_type"] == "manual" for it in items
-                )
-
-                selected_stock: list[tuple[int, str]] = []
-                manual_deductions: list[tuple[int, str, int]] = []
-                for it in items:
-                    if it["product_id"] <= 0:
-                        continue
-                    if it["delivery_type"] == "manual":
-                        prow = conn.execute(
-                            "SELECT COALESCE(manual_stock, 0) as cnt FROM products WHERE id = ?",
-                            (it["product_id"],),
-                        ).fetchone()
-                        avail = int(prow["cnt"]) if prow else 0
-                        if avail < it["quantity"]:
-                            self.send_json(
-                                400,
-                                {
-                                    "error": f"Insufficient manual stock for {it['product_name']} (need {it['quantity']}, have {avail})."
-                                },
-                            )
-                            return
-                        manual_deductions.append((it["product_id"], it["product_name"], it["quantity"]))
-                        continue
-
-                    srows = conn.execute(
-                        "SELECT id, item FROM stock WHERE product_id = ? AND order_id IS NULL ORDER BY id ASC LIMIT ?",
-                        (it["product_id"], it["quantity"]),
-                    ).fetchall()
-                    if len(srows) < it["quantity"]:
-                        self.send_json(
-                            400, {"error": f"Insufficient stock for {it['product_name']}. Add stock first."}
-                        )
-                        return
-                    for sr in srows:
-                        selected_stock.append((sr["id"], sr["item"]))
-
-                delivered_items: list[str] = []
-                delivered_count = 0
-                for sid, sval in selected_stock:
-                    conn.execute(
-                        "UPDATE stock SET order_id = ? WHERE id = ? AND order_id IS NULL", (oid, sid)
-                    )
-                    delivered_items.append(sval)
-                    delivered_count += 1
-                for pid, _pname, qty in manual_deductions:
-                    conn.execute(
-                        "UPDATE products SET manual_stock = manual_stock - ? WHERE id = ? AND COALESCE(manual_stock, 0) >= ?",
-                        (qty, pid, qty),
-                    )
-                    delivered_count += qty
-
-                conn.execute(
-                    "UPDATE orders SET status = 'completed', updated_at = ? WHERE id = ?",
-                    (now_iso(), oid),
-                )
-                conn.commit()
-
-                log_security_event(
-                    conn,
-                    adm["username"],
-                    "admin",
-                    "ORDER_APPROVE",
-                    f"Approved order #{oid} ({delivered_count} units)",
-                    ip,
-                )
-                s = get_shop_settings(conn)
-                dm_parts = []
-                if delivered_items:
-                    dm_parts.append("**Delivered Items:**\n" + "\n".join(f"`{x}`" for x in delivered_items))
-                if has_manual:
-                    dm_parts.append(
-                        f"**Manual Delivery Instructions:**\n{build_manual_delivery_note(s['ownerDiscordId'])}"
-                    )
-                if not dm_parts:
-                    dm_parts.append("Your order is marked **PAID** and completed.")
-                send_discord_dm(
-                    conn,
-                    target_did,
-                    {
-                        "title": f"{s['shopName']} · Order #{oid} PAID & Completed",
-                        "description": "\n\n".join(dm_parts)[:3800],
-                        "color": 0x10B981,
-                        "fields": [
-                            {"name": "Invoice", "value": f"INV-{str(oid).zfill(5)}", "inline": True},
-                            {"name": "Stamp", "value": "PAID", "inline": True},
-                            {"name": "Total", "value": f"{s['currency']}{float(order['total']):.2f}", "inline": True},
-                        ],
-                    },
-                )
-                post_log_embed(
-                    conn,
-                    {
-                        "title": f"Order #{oid} Approved & Delivered",
-                        "color": 0x10B981,
-                        "fields": [
-                            {"name": "Customer", "value": order["customer_username"] or "Member", "inline": True},
-                            {"name": "Approved By", "value": adm["username"], "inline": True},
-                            {"name": "Units Delivered", "value": str(delivered_count), "inline": True},
-                        ],
-                    },
-                )
-                self.send_json(200, {"ok": True, "deliveredCount": delivered_count})
+                self.send_json(200, {"ok": True, "deliveredCount": res["deliveredCount"]})
                 return
 
             m_reject = re.fullmatch(r"/api/admin/orders/(\d+)/reject", path)
@@ -3143,6 +3654,7 @@ class StoreHandler(BaseHTTPRequestHandler):
                 if not adm:
                     return
                 updates = []
+                env_updates: dict[str, Optional[str]] = {}
                 if isinstance(body.get("shopName"), str) and body["shopName"].strip():
                     updates.append(("shop_name", body["shopName"].strip()[:60]))
                 if isinstance(body.get("logoUrl"), str):
@@ -3153,14 +3665,30 @@ class StoreHandler(BaseHTTPRequestHandler):
                     updates.append(("payment_instructions", body["paymentInstructions"].strip()[:500]))
                 if isinstance(body.get("ownerDiscordId"), str):
                     updates.append(("owner_discord_id", body["ownerDiscordId"].strip()[:64]))
+                for bkey, dkey, ekey in (
+                    ("ltcAddress", "ltc_address", "LTC_ADDRESS"),
+                    ("btcAddress", "btc_address", "BTC_ADDRESS"),
+                    ("ethAddress", "eth_address", "ETH_ADDRESS"),
+                    ("solAddress", "sol_address", "SOL_ADDRESS"),
+                ):
+                    if isinstance(body.get(bkey), str):
+                        cleaned = sanitize_env_val(body[bkey])[:160]
+                        updates.append((dkey, cleaned))
+                        os.environ[ekey] = cleaned
+                        env_updates[ekey] = cleaned
                 for k, v in updates:
                     conn.execute(
                         "INSERT INTO shop_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                         (k, v),
                     )
                 conn.commit()
+                if env_updates:
+                    try:
+                        upsert_env_file(env_updates)
+                    except OSError:
+                        pass
                 log_security_event(
-                    conn, adm["username"], "admin", "SHOP_SETTINGS_UPDATED", "Updated shop branding", ip
+                    conn, adm["username"], "admin", "SHOP_SETTINGS_UPDATED", "Updated shop branding / wallets", ip
                 )
                 self.send_json(200, {"settings": get_shop_settings(conn)})
                 return
@@ -3190,7 +3718,7 @@ class StoreHandler(BaseHTTPRequestHandler):
                             )
                             return
 
-                env_updates: dict[str, Optional[str]] = {}
+                env_updates = {}
                 for bkey, dkey, ekey in snowflake_fields:
                     if isinstance(body.get(bkey), str):
                         cleaned = sanitize_env_val(body[bkey])
@@ -3200,6 +3728,85 @@ class StoreHandler(BaseHTTPRequestHandler):
                         )
                         os.environ[ekey] = cleaned
                         env_updates[ekey] = cleaned
+
+                for bkey, dkey, ekey in (
+                    ("ltcAddress", "ltc_address", "LTC_ADDRESS"),
+                    ("btcAddress", "btc_address", "BTC_ADDRESS"),
+                    ("ethAddress", "eth_address", "ETH_ADDRESS"),
+                    ("solAddress", "sol_address", "SOL_ADDRESS"),
+                ):
+                    if isinstance(body.get(bkey), str):
+                        cleaned = sanitize_env_val(body[bkey])[:160]
+                        conn.execute(
+                            "INSERT INTO shop_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                            (dkey, cleaned),
+                        )
+                        os.environ[ekey] = cleaned
+                        env_updates[ekey] = cleaned
+
+                if isinstance(body.get("stripePublishableKey"), str):
+                    pk = sanitize_env_val(body["stripePublishableKey"])[:240]
+                    if pk and (not pk.startswith("pk_") or re.search(r"\s", pk)):
+                        self.send_json(400, {"error": "STRIPE_PUBLISHABLE_KEY must start with pk_ or be empty."})
+                        return
+                    conn.execute(
+                        "INSERT INTO shop_settings (key, value) VALUES ('stripe_publishable_key', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (pk,),
+                    )
+                    os.environ["STRIPE_PUBLISHABLE_KEY"] = pk
+                    env_updates["STRIPE_PUBLISHABLE_KEY"] = pk
+
+                if isinstance(body.get("stripeCurrency"), str):
+                    sc = sanitize_env_val(body["stripeCurrency"]).lower() or "usd"
+                    if not re.fullmatch(r"[a-z]{3}", sc):
+                        self.send_json(
+                            400,
+                            {"error": "STRIPE_CURRENCY must be a 3-letter ISO code (e.g. usd, eur, gbp)."},
+                        )
+                        return
+                    conn.execute(
+                        "INSERT INTO shop_settings (key, value) VALUES ('stripe_currency', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (sc,),
+                    )
+                    os.environ["STRIPE_CURRENCY"] = sc
+                    env_updates["STRIPE_CURRENCY"] = sc
+
+                if body.get("clearStripeSecretKey") is True:
+                    conn.execute("DELETE FROM shop_settings WHERE key = 'stripe_secret_key'")
+                    os.environ.pop("STRIPE_SECRET_KEY", None)
+                    env_updates["STRIPE_SECRET_KEY"] = ""
+                elif isinstance(body.get("stripeSecretKey"), str) and body["stripeSecretKey"].strip():
+                    sk = sanitize_env_val(body["stripeSecretKey"])
+                    if (
+                        re.search(r"[\s\r\n]", sk)
+                        or not (sk.startswith("sk_") or sk.startswith("rk_"))
+                        or len(sk) < 20
+                        or len(sk) > 240
+                    ):
+                        self.send_json(400, {"error": "STRIPE_SECRET_KEY must start with sk_ or rk_."})
+                        return
+                    conn.execute(
+                        "INSERT INTO shop_settings (key, value) VALUES ('stripe_secret_key', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (sk,),
+                    )
+                    os.environ["STRIPE_SECRET_KEY"] = sk
+                    env_updates["STRIPE_SECRET_KEY"] = sk
+
+                if body.get("clearStripeWebhookSecret") is True:
+                    conn.execute("DELETE FROM shop_settings WHERE key = 'stripe_webhook_secret'")
+                    os.environ.pop("STRIPE_WEBHOOK_SECRET", None)
+                    env_updates["STRIPE_WEBHOOK_SECRET"] = ""
+                elif isinstance(body.get("stripeWebhookSecret"), str) and body["stripeWebhookSecret"].strip():
+                    wh = sanitize_env_val(body["stripeWebhookSecret"])
+                    if re.search(r"[\s\r\n]", wh) or not wh.startswith("whsec_") or len(wh) < 20 or len(wh) > 240:
+                        self.send_json(400, {"error": "STRIPE_WEBHOOK_SECRET must start with whsec_."})
+                        return
+                    conn.execute(
+                        "INSERT INTO shop_settings (key, value) VALUES ('stripe_webhook_secret', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (wh,),
+                    )
+                    os.environ["STRIPE_WEBHOOK_SECRET"] = wh
+                    env_updates["STRIPE_WEBHOOK_SECRET"] = wh
 
                 if isinstance(body.get("shopName"), str) and body["shopName"].strip():
                     cleaned = sanitize_env_val(body["shopName"])[:60]
@@ -3271,7 +3878,7 @@ class StoreHandler(BaseHTTPRequestHandler):
                     adm["username"],
                     "admin",
                     "ENV_CONFIG_UPDATED",
-                    "Updated Discord bot config and token" if token_changed else "Updated Discord env settings",
+                    "Updated Discord/Stripe config and token" if token_changed else "Updated Discord/Stripe env settings",
                     ip,
                 )
                 self.send_json(
@@ -3283,6 +3890,16 @@ class StoreHandler(BaseHTTPRequestHandler):
                             "currency": updated["currency"],
                             "paymentInstructions": updated["paymentInstructions"],
                             "ownerDiscordId": updated["ownerDiscordId"],
+                            "ltcAddress": updated["ltcAddress"],
+                            "btcAddress": updated["btcAddress"],
+                            "ethAddress": updated["ethAddress"],
+                            "solAddress": updated["solAddress"],
+                            "stripePublishableKey": updated["stripePublishableKey"],
+                            "stripeCurrency": updated["stripeCurrency"],
+                            "stripeSecretConfigured": updated["stripeSecretConfigured"],
+                            "stripeSecretHint": updated["stripeSecretHint"],
+                            "stripeWebhookConfigured": updated["stripeWebhookConfigured"],
+                            "stripeWebhookHint": updated["stripeWebhookHint"],
                             "guildId": updated["guildId"],
                             "staffRoleId": updated["staffRoleId"],
                             "verifiedRoleId": updated["verifiedRoleId"],
@@ -3411,7 +4028,13 @@ class StoreHandler(BaseHTTPRequestHandler):
                 safe_settings = [
                     dict(r)
                     for r in conn.execute("SELECT key, value FROM shop_settings").fetchall()
-                    if r["key"] not in ("discord_token", "session_secret")
+                    if r["key"]
+                    not in (
+                        "discord_token",
+                        "session_secret",
+                        "stripe_secret_key",
+                        "stripe_webhook_secret",
+                    )
                 ]
                 snapshot = {
                     "exportedAt": now_iso(),
@@ -3470,6 +4093,185 @@ class StoreHandler(BaseHTTPRequestHandler):
                 )
                 self.send_json(200, {"ok": True, "backups": list_backup_files()})
                 return
+
+            if method == "POST" and path == "/api/admin/backups/restore":
+                adm = self.require_admin(conn, super_only=True)
+                if not adm:
+                    return
+                snapshot = body.get("snapshot")
+                if not isinstance(snapshot, dict) or not isinstance(snapshot.get("products"), list):
+                    self.send_json(
+                        400, {"error": "Invalid JSON backup snapshot payload (expected products array)."}
+                    )
+                    return
+                try:
+                    existing_hashes = {
+                        r["id"]: r["password_hash"]
+                        for r in conn.execute("SELECT id, password_hash FROM web_users").fetchall()
+                    }
+                    conn.execute("PRAGMA foreign_keys = OFF")
+                    for tbl in (
+                        "order_items",
+                        "stock",
+                        "orders",
+                        "enquiries",
+                        "discounts",
+                        "carts",
+                        "cart_discounts",
+                        "products",
+                        "web_users",
+                    ):
+                        conn.execute(f"DELETE FROM {tbl}")
+
+                    for p in snapshot["products"]:
+                        conn.execute(
+                            """INSERT INTO products (id, guild_id, name, description, price, image_url, category, delivery_type, manual_stock, active, created_at)
+                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                            (
+                                int(p["id"]),
+                                str(p.get("guild_id") or GUILD_ID),
+                                str(p.get("name") or "Product"),
+                                str(p.get("description") or ""),
+                                float(p.get("price") or 0),
+                                str(p.get("image_url") or ""),
+                                str(p.get("category") or "Aged Accounts"),
+                                "manual" if p.get("delivery_type") == "manual" else "automatic",
+                                int(p.get("manual_stock") or 0),
+                                0 if p.get("active") == 0 else 1,
+                                str(p.get("created_at") or now_iso()),
+                            ),
+                        )
+
+                    for s in snapshot.get("stock") or []:
+                        conn.execute(
+                            "INSERT INTO stock (id, product_id, item, order_id, created_at) VALUES (?, ?, ?, ?, ?)",
+                            (
+                                int(s["id"]),
+                                int(s["product_id"]),
+                                str(s.get("item") or ""),
+                                None if s.get("order_id") is None else int(s["order_id"]),
+                                str(s.get("created_at") or now_iso()),
+                            ),
+                        )
+
+                    for d in snapshot.get("discounts") or []:
+                        conn.execute(
+                            "INSERT INTO discounts (code, percent, max_uses, uses, expires_at, active) VALUES (?, ?, ?, ?, ?, ?)",
+                            (
+                                str(d.get("code") or "").upper(),
+                                int(d.get("percent") or 0),
+                                int(d.get("max_uses") or 0),
+                                int(d.get("uses") or 0),
+                                str(d.get("expires_at") or ""),
+                                0 if d.get("active") == 0 else 1,
+                            ),
+                        )
+
+                    for u in snapshot.get("web_users") or []:
+                        uid = int(u["id"])
+                        ph = existing_hashes.get(uid) or hash_password(secrets.token_hex(24))
+                        conn.execute(
+                            "INSERT INTO web_users (id, discord_user_id, username, password_hash, verified, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                uid,
+                                str(u["discord_user_id"]) if u.get("discord_user_id") else None,
+                                str(u.get("username") or f"user_{uid}"),
+                                ph,
+                                0 if u.get("verified") == 0 else 1,
+                                str(u.get("created_at") or now_iso()),
+                                str(u.get("last_login_at") or ""),
+                            ),
+                        )
+
+                    for o in snapshot.get("orders") or []:
+                        conn.execute(
+                            """INSERT INTO orders (id, guild_id, user_id, web_user_id, customer_username, order_type, total, discount_code, discount_amount, status, payment_reference, payment_method, channel_id, notes, stripe_session_id, created_at, updated_at, receipt_posted)
+                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                            (
+                                int(o["id"]),
+                                str(o.get("guild_id") or GUILD_ID),
+                                int(o.get("user_id") or 0),
+                                None if o.get("web_user_id") is None else int(o["web_user_id"]),
+                                str(o.get("customer_username") or ""),
+                                str(o.get("order_type") or "auto_buy"),
+                                float(o.get("total") or 0),
+                                str(o.get("discount_code") or ""),
+                                float(o.get("discount_amount") or 0),
+                                str(o.get("status") or "awaiting_payment"),
+                                str(o.get("payment_reference") or ""),
+                                str(o.get("payment_method") or "manual"),
+                                str(o.get("channel_id") or ""),
+                                str(o.get("notes") or ""),
+                                str(o.get("stripe_session_id") or ""),
+                                str(o.get("created_at") or now_iso()),
+                                str(o.get("updated_at") or now_iso()),
+                                int(o.get("receipt_posted") if o.get("receipt_posted") is not None else 1),
+                            ),
+                        )
+
+                    for oi in snapshot.get("order_items") or []:
+                        conn.execute(
+                            "INSERT INTO order_items (id, order_id, product_id, product_name, quantity, unit_price) VALUES (?, ?, ?, ?, ?, ?)",
+                            (
+                                int(oi["id"]),
+                                int(oi["order_id"]),
+                                int(oi["product_id"]),
+                                str(oi.get("product_name") or ""),
+                                int(oi.get("quantity") or 1),
+                                float(oi.get("unit_price") or 0),
+                            ),
+                        )
+
+                    for e in snapshot.get("enquiries") or []:
+                        conn.execute(
+                            """INSERT INTO enquiries (id, web_user_id, discord_user_id, customer_username, query_product, target_price, notes, matched_product_id, status, staff_offer, created_at, updated_at)
+                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                            (
+                                int(e["id"]),
+                                None if e.get("web_user_id") is None else int(e["web_user_id"]),
+                                str(e.get("discord_user_id") or ""),
+                                str(e.get("customer_username") or ""),
+                                str(e.get("query_product") or ""),
+                                float(e.get("target_price") or 0),
+                                str(e.get("notes") or ""),
+                                None if e.get("matched_product_id") is None else int(e["matched_product_id"]),
+                                str(e.get("status") or "pending"),
+                                str(e.get("staff_offer") or ""),
+                                str(e.get("created_at") or now_iso()),
+                                str(e.get("updated_at") or now_iso()),
+                            ),
+                        )
+
+                    for st in snapshot.get("shop_settings") or []:
+                        k = str(st.get("key") or "")
+                        if k and k not in (
+                            "discord_token",
+                            "session_secret",
+                            "stripe_secret_key",
+                            "stripe_webhook_secret",
+                        ):
+                            conn.execute(
+                                "INSERT INTO shop_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                                (k, str(st.get("value") or "")),
+                            )
+
+                    conn.execute("PRAGMA foreign_keys = ON")
+                    conn.commit()
+                    log_security_event(
+                        conn,
+                        adm["username"],
+                        "admin",
+                        "BACKUP_RESTORED",
+                        f"Restored JSON backup ({len(snapshot['products'])} product(s))",
+                        ip,
+                    )
+                    self.send_json(200, {"ok": True, "restoredProducts": len(snapshot["products"])})
+                    return
+                except Exception as exc:
+                    conn.execute("PRAGMA foreign_keys = ON")
+                    conn.rollback()
+                    self.send_json(500, {"error": f"Failed to restore JSON backup: {exc}"})
+                    return
 
             self.send_json(404, {"error": "API endpoint not found."})
 

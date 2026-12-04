@@ -23,6 +23,10 @@ export default function App() {
     currency: '$',
     paymentInstructions: 'Contact staff for payment instructions, then submit your payment reference.',
     discordConnected: false,
+    cryptoAddresses: { LTC: '', BTC: '', ETH: '', SOL: '' },
+    stripeEnabled: false,
+    stripePublishableKey: '',
+    stripeCurrency: 'usd',
   });
   const [products, setProducts] = useState<Product[]>([]);
   const [loadingProducts, setLoadingProducts] = useState(true);
@@ -33,6 +37,26 @@ export default function App() {
   const [cartOpen, setCartOpen] = useState(false);
   const [cartItems, setCartItems] = useState<CartItem[]>([]);
   const [cartSubtotal, setCartSubtotal] = useState(0);
+  const [stripeCheckoutUrls, setStripeCheckoutUrls] = useState<Record<number, string>>({});
+  const [pendingStripeReturn, setPendingStripeReturn] = useState<
+    | { type: 'success'; orderId: number; sessionId: string }
+    | { type: 'cancel'; orderId: number }
+    | null
+  >(() => {
+    const params = new URLSearchParams(window.location.search);
+    const oid = Number(params.get('order_id') || '0');
+    if (params.get('stripe_success') === '1' && oid > 0) {
+      return {
+        type: 'success',
+        orderId: oid,
+        sessionId: String(params.get('session_id') || '').trim(),
+      };
+    }
+    if (params.get('stripe_cancel') === '1' && oid > 0) {
+      return { type: 'cancel', orderId: oid };
+    }
+    return null;
+  });
   const [toast, setToast] = useState('');
 
   const customerSession = session?.role === 'customer' ? session : null;
@@ -75,11 +99,56 @@ export default function App() {
 
   useEffect(() => {
     loadShopData();
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('stripe_success') || params.has('stripe_cancel')) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
   }, []);
 
   useEffect(() => {
     loadCart(customerSession);
   }, [customerSession?.token]);
+
+  useEffect(() => {
+    if (!pendingStripeReturn) return;
+    if (!customerSession) {
+      setLoginDefaultTab('customer');
+      setActivePage('login');
+      showToast(
+        pendingStripeReturn.type === 'success'
+          ? `Sign in to finalize your Stripe payment for Order #${pendingStripeReturn.orderId}.`
+          : `Sign in to view your unpaid Order #${pendingStripeReturn.orderId}.`
+      );
+      return;
+    }
+
+    const current = pendingStripeReturn;
+    setPendingStripeReturn(null);
+    if (current.type === 'cancel') {
+      setActivePage('orders');
+      showToast(`Stripe checkout cancelled for Order #${current.orderId}. You can resume payment in Orders.`);
+      return;
+    }
+
+    apiRequest<{ ok: boolean; alreadyCompleted?: boolean; deliveredCount?: number }>(
+      `/api/customer/orders/${current.orderId}/verify-stripe`,
+      {
+        method: 'POST',
+        token: customerSession.token,
+        body: { sessionId: current.sessionId },
+      }
+    )
+      .then(() => {
+        loadCart(customerSession);
+        loadShopData();
+        setActivePage('orders');
+        showToast(`Stripe payment verified for Order #${current.orderId}! Check your invoice & delivery.`);
+      })
+      .catch((err) => {
+        setActivePage('orders');
+        showToast(err instanceof Error ? err.message : 'Unable to verify Stripe payment automatically.');
+      });
+  }, [customerSession?.token, pendingStripeReturn]);
 
   const handleNavigate = (page: ActivePage) => {
     if (page === 'admin' && !adminSession) {
@@ -169,7 +238,7 @@ export default function App() {
   const totalCartCount = cartItems.reduce((sum, item) => sum + item.quantity, 0);
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#0B0D11] text-[#F1F3F6]">
+    <div className="min-h-screen flex flex-col bg-[#09090B] text-[#FAFAFA]">
       <Navbar
         shopName={shopInfo.shopName}
         logoUrl={shopInfo.logoUrl}
@@ -182,7 +251,7 @@ export default function App() {
       />
 
       {toast && (
-        <div className="no-print fixed bottom-6 right-6 z-50 max-w-sm rounded-lg border border-blue-500/30 bg-[#12151B] px-4 py-3 text-xs font-medium text-white shadow-lg">
+        <div className="no-print fixed bottom-6 right-6 z-50 max-w-sm rounded border border-amber-500/40 bg-[#111114] px-4 py-3 text-xs font-medium text-[#FAFAFA] shadow-xl">
           {toast}
         </div>
       )}
@@ -214,6 +283,10 @@ export default function App() {
           <OrdersBillsView
             shopInfo={shopInfo}
             customer={customerSession}
+            stripeCheckoutUrls={stripeCheckoutUrls}
+            onStripeUrlCreated={(oid, url) =>
+              setStripeCheckoutUrls((prev) => ({ ...prev, [oid]: url }))
+            }
             onRequireLogin={() => {
               setLoginDefaultTab('customer');
               setActivePage('login');
@@ -261,12 +334,19 @@ export default function App() {
         onUpdateQty={handleUpdateQty}
         onRemoveItem={handleRemoveItem}
         onClearCart={handleClearCart}
-        onOrderComplete={(orderId, mode, manualNote) => {
+        onOrderComplete={(orderId, mode, manualNote, checkoutUrl) => {
           setCartOpen(false);
+          if (checkoutUrl) {
+            setStripeCheckoutUrls((prev) => ({ ...prev, [orderId]: checkoutUrl }));
+          }
           loadCart(customerSession);
           loadShopData();
           setActivePage('orders');
-          if (manualNote) {
+          if (checkoutUrl) {
+            showToast(
+              `Order #${orderId} ready for Stripe payment — click "Open Stripe Checkout" in Orders & Bills.`
+            );
+          } else if (manualNote) {
             showToast(
               `Order #${orderId} created — download your invoice PNG and DM the Owner ID for manual delivery.`
             );

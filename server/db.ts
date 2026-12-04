@@ -204,6 +204,12 @@ export function initDatabase(): void {
     // Column already exists
   }
 
+  try {
+    db.exec('ALTER TABLE orders ADD COLUMN receipt_posted INTEGER DEFAULT 0');
+  } catch {
+    // Column already exists
+  }
+
   seedInitialSettings();
   seedInitialCatalogue();
 }
@@ -221,6 +227,14 @@ function seedInitialSettings(): void {
       'Contact staff for payment instructions, then submit your payment reference.'
   );
   upsertDefault.run('owner_discord_id', (process.env.OWNER_DISCORD_ID || '').trim());
+  upsertDefault.run('ltc_address', (process.env.LTC_ADDRESS || '').trim());
+  upsertDefault.run('btc_address', (process.env.BTC_ADDRESS || '').trim());
+  upsertDefault.run('eth_address', (process.env.ETH_ADDRESS || '').trim());
+  upsertDefault.run('sol_address', (process.env.SOL_ADDRESS || '').trim());
+  upsertDefault.run('stripe_secret_key', (process.env.STRIPE_SECRET_KEY || '').trim());
+  upsertDefault.run('stripe_publishable_key', (process.env.STRIPE_PUBLISHABLE_KEY || '').trim());
+  upsertDefault.run('stripe_webhook_secret', (process.env.STRIPE_WEBHOOK_SECRET || '').trim());
+  upsertDefault.run('stripe_currency', (process.env.STRIPE_CURRENCY || 'usd').trim().toLowerCase() || 'usd');
   upsertDefault.run('discord_guild_id', (process.env.GUILD_ID || '').trim());
   upsertDefault.run('discord_staff_role_id', (process.env.STAFF_ROLE_ID || '').trim());
   upsertDefault.run('discord_verified_role_id', (process.env.VERIFIED_ROLE_ID || '').trim());
@@ -231,18 +245,60 @@ function seedInitialSettings(): void {
   upsertDefault.run('bot_restart_requested_at', '');
 }
 
-export function getShopSettings(): {
-  shopName: string;
-  logoUrl: string;
+function normalizeStripeCurrency(raw: string | undefined): string {
+  const cleaned = (raw || '').trim().toLowerCase();
+  return /^[a-z]{3}$/.test(cleaned) ? cleaned : 'usd';
+}
+
+export function getStripeSecrets(): {
+  secretKey: string;
+  publishableKey: string;
+  webhookSecret: string;
   currency: string;
-  paymentInstructions: string;
-  ownerDiscordId: string;
 } {
   const rows = db.prepare('SELECT key, value FROM shop_settings').all() as Array<{
     key: string;
     value: string;
   }>;
   const map = new Map(rows.map((r) => [r.key, r.value]));
+  const rawSecret = (map.get('stripe_secret_key') || process.env.STRIPE_SECRET_KEY || '').trim();
+  const secretKey =
+    rawSecret && rawSecret !== 'PASTE_STRIPE_SECRET_KEY_HERE' ? rawSecret : '';
+  const publishableKey = (
+    map.get('stripe_publishable_key') ||
+    process.env.STRIPE_PUBLISHABLE_KEY ||
+    ''
+  ).trim();
+  const rawWh = (map.get('stripe_webhook_secret') || process.env.STRIPE_WEBHOOK_SECRET || '').trim();
+  const webhookSecret = rawWh && rawWh !== 'PASTE_STRIPE_WEBHOOK_SECRET_HERE' ? rawWh : '';
+  const currency = normalizeStripeCurrency(
+    map.get('stripe_currency') || process.env.STRIPE_CURRENCY
+  );
+  return { secretKey, publishableKey, webhookSecret, currency };
+}
+
+export function getShopSettings(): {
+  shopName: string;
+  logoUrl: string;
+  currency: string;
+  paymentInstructions: string;
+  ownerDiscordId: string;
+  cryptoAddresses: {
+    LTC: string;
+    BTC: string;
+    ETH: string;
+    SOL: string;
+  };
+  stripeEnabled: boolean;
+  stripePublishableKey: string;
+  stripeCurrency: string;
+} {
+  const rows = db.prepare('SELECT key, value FROM shop_settings').all() as Array<{
+    key: string;
+    value: string;
+  }>;
+  const map = new Map(rows.map((r) => [r.key, r.value]));
+  const stripe = getStripeSecrets();
   return {
     shopName: map.get('shop_name') || SHOP_NAME,
     logoUrl: map.get('logo_url') || '',
@@ -251,6 +307,15 @@ export function getShopSettings(): {
       map.get('payment_instructions') ||
       'Contact staff for payment instructions, then submit your payment reference.',
     ownerDiscordId: map.get('owner_discord_id') || (process.env.OWNER_DISCORD_ID || '').trim(),
+    cryptoAddresses: {
+      LTC: (map.get('ltc_address') || process.env.LTC_ADDRESS || '').trim(),
+      BTC: (map.get('btc_address') || process.env.BTC_ADDRESS || '').trim(),
+      ETH: (map.get('eth_address') || process.env.ETH_ADDRESS || '').trim(),
+      SOL: (map.get('sol_address') || process.env.SOL_ADDRESS || '').trim(),
+    },
+    stripeEnabled: Boolean(stripe.secretKey),
+    stripePublishableKey: stripe.publishableKey,
+    stripeCurrency: stripe.currency,
   };
 }
 
@@ -259,6 +324,16 @@ export interface RuntimeBotConfig {
   currency: string;
   paymentInstructions: string;
   ownerDiscordId: string;
+  ltcAddress: string;
+  btcAddress: string;
+  ethAddress: string;
+  solAddress: string;
+  stripePublishableKey: string;
+  stripeCurrency: string;
+  stripeSecretConfigured: boolean;
+  stripeSecretHint: string;
+  stripeWebhookConfigured: boolean;
+  stripeWebhookHint: string;
   guildId: string;
   staffRoleId: string;
   verifiedRoleId: string;
@@ -285,6 +360,16 @@ export function getRuntimeBotConfig(): RuntimeBotConfig {
     ? `Configured (ends in ...${rawToken.slice(-4)})`
     : 'Not configured';
 
+  const stripe = getStripeSecrets();
+  const stripeSecretConfigured = Boolean(stripe.secretKey);
+  const stripeSecretHint = stripeSecretConfigured
+    ? `Configured (ends in ...${stripe.secretKey.slice(-4)})`
+    : 'Not configured';
+  const stripeWebhookConfigured = Boolean(stripe.webhookSecret);
+  const stripeWebhookHint = stripeWebhookConfigured
+    ? `Configured (ends in ...${stripe.webhookSecret.slice(-4)})`
+    : 'Optional · Not configured';
+
   return {
     shopName: map.get('shop_name') || process.env.SHOP_NAME || SHOP_NAME,
     currency: map.get('currency') || process.env.SHOP_CURRENCY || SHOP_CURRENCY,
@@ -293,6 +378,16 @@ export function getRuntimeBotConfig(): RuntimeBotConfig {
       process.env.PAYMENT_INSTRUCTIONS ||
       'Contact staff for payment instructions, then submit your payment reference.',
     ownerDiscordId: (map.get('owner_discord_id') || process.env.OWNER_DISCORD_ID || '').trim(),
+    ltcAddress: (map.get('ltc_address') || process.env.LTC_ADDRESS || '').trim(),
+    btcAddress: (map.get('btc_address') || process.env.BTC_ADDRESS || '').trim(),
+    ethAddress: (map.get('eth_address') || process.env.ETH_ADDRESS || '').trim(),
+    solAddress: (map.get('sol_address') || process.env.SOL_ADDRESS || '').trim(),
+    stripePublishableKey: stripe.publishableKey,
+    stripeCurrency: stripe.currency,
+    stripeSecretConfigured,
+    stripeSecretHint,
+    stripeWebhookConfigured,
+    stripeWebhookHint,
     guildId: (map.get('discord_guild_id') || process.env.GUILD_ID || '').trim(),
     staffRoleId: (map.get('discord_staff_role_id') || process.env.STAFF_ROLE_ID || '').trim(),
     verifiedRoleId: (map.get('discord_verified_role_id') || process.env.VERIFIED_ROLE_ID || '').trim(),

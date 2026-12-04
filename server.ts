@@ -12,6 +12,7 @@ import {
   db,
   getRuntimeBotConfig,
   getShopSettings,
+  getStripeSecrets,
   GUILD_ID,
   initDatabase,
   logSecurityEvent,
@@ -78,6 +79,84 @@ app.use((_req, res, next) => {
   next();
 });
 
+const apiLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: 400,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Rate limit exceeded. Please slow down.' },
+});
+
+// Stripe Webhook MUST receive exact raw bytes before express.json() parses request bodies
+app.post(
+  '/api/webhooks/stripe',
+  apiLimiter,
+  express.raw({ type: 'application/json', limit: '2mb' }),
+  async (req, res) => {
+    const { webhookSecret } = getStripeSecrets();
+    if (!webhookSecret) {
+      res.status(400).json({ error: 'Stripe webhook secret is not configured.' });
+      return;
+    }
+    const sigHeader = String(req.headers['stripe-signature'] || '');
+    const rawBuffer = Buffer.isBuffer(req.body) ? req.body : Buffer.from('');
+    if (!rawBuffer.length || !verifyStripeWebhookSignature(rawBuffer, sigHeader, webhookSecret)) {
+      res.status(400).json({ error: 'Invalid Stripe webhook signature.' });
+      return;
+    }
+
+    let event: { type?: string; data?: { object?: Record<string, unknown> } } = {};
+    try {
+      event = JSON.parse(rawBuffer.toString('utf8'));
+    } catch {
+      res.status(400).json({ error: 'Malformed webhook JSON payload.' });
+      return;
+    }
+
+    if (
+      event.type === 'checkout.session.completed' ||
+      event.type === 'checkout.session.async_payment_succeeded'
+    ) {
+      const sessionObj = event.data?.object || {};
+      const paymentStatus = String(sessionObj.payment_status || '').toLowerCase();
+      if (paymentStatus === 'paid') {
+        const meta = (sessionObj.metadata || {}) as Record<string, unknown>;
+        const sessionId = String(sessionObj.id || '').trim();
+        let orderId = Number(meta.order_id || sessionObj.client_reference_id || 0);
+        if (!Number.isInteger(orderId) || orderId <= 0) {
+          if (sessionId) {
+            const found = db
+              .prepare('SELECT id FROM orders WHERE stripe_session_id = ?')
+              .get(sessionId) as { id: number } | undefined;
+            if (found) orderId = found.id;
+          }
+        }
+        if (Number.isInteger(orderId) && orderId > 0) {
+          const paymentRef = String(sessionObj.payment_intent || sessionId || 'STRIPE_PAID').slice(0, 180);
+          const result = await fulfillOrderById(
+            orderId,
+            'Stripe Webhook',
+            'system',
+            paymentRef,
+            getClientIp(req)
+          );
+          if (!result.ok && !result.alreadyCompleted) {
+            logSecurityEvent(
+              'Stripe Webhook',
+              'system',
+              'STRIPE_FULFILL_WARN',
+              `Webhook paid order #${orderId} failed delivery: ${result.error}`,
+              getClientIp(req)
+            );
+          }
+        }
+      }
+    }
+
+    res.json({ received: true });
+  }
+);
+
 app.use(express.json({ limit: '4mb' }));
 
 app.use(
@@ -97,14 +176,6 @@ const authLimiter = rateLimit({
   message: { error: 'Too many authentication attempts. Please wait a few minutes.' },
 });
 
-const apiLimiter = rateLimit({
-  windowMs: 5 * 60 * 1000,
-  max: 400,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Rate limit exceeded. Please slow down.' },
-});
-
 app.use('/api/auth', authLimiter);
 app.use('/api', apiLimiter);
 
@@ -119,6 +190,360 @@ function normalizeDeliveryType(raw: unknown): 'automatic' | 'manual' {
 function buildManualDeliveryNote(ownerDiscordId: string): string {
   const ownerLabel = ownerDiscordId ? `Owner ID (${ownerDiscordId})` : 'the Shop Owner';
   return `Download your invoice (PNG receipt) from Orders & Bills and DM ${ownerLabel} with the invoice so we can deliver your product directly to your account.`;
+}
+
+const ZERO_DECIMAL_CURRENCIES = new Set([
+  'bif', 'clp', 'djf', 'gnf', 'jpy', 'kmf', 'krw', 'mga', 'pyg', 'rwf', 'ugx', 'vnd', 'vuv', 'xaf', 'xof', 'xpf',
+]);
+
+function getPublicOrigin(req: express.Request): string {
+  const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const proto = rawProto === 'https' ? 'https' : 'http';
+  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || `localhost:${PORT}`)
+    .split(',')[0]
+    .trim();
+  const safeHost = /^[a-zA-Z0-9._:-]+$/.test(rawHost) ? rawHost : `localhost:${PORT}`;
+  return `${proto}://${safeHost}`;
+}
+
+function verifyStripeWebhookSignature(
+  rawBody: Buffer,
+  sigHeader: string,
+  secret: string
+): boolean {
+  if (!sigHeader || !secret) return false;
+  const parts = sigHeader.split(',').map((p) => p.trim());
+  let timestamp = '';
+  const signatures: string[] = [];
+  for (const part of parts) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const k = part.slice(0, eq).trim();
+    const v = part.slice(eq + 1).trim();
+    if (k === 't') timestamp = v;
+    else if (k === 'v1' && v) signatures.push(v);
+  }
+  if (!/^\d+$/.test(timestamp) || signatures.length === 0) return false;
+  const tsNum = Number(timestamp);
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (Math.abs(nowSec - tsNum) > 300) return false;
+
+  const signedPayload = Buffer.concat([
+    Buffer.from(`${timestamp}.`, 'utf8'),
+    rawBody,
+  ]);
+  const expectedHex = crypto
+    .createHmac('sha256', secret)
+    .update(signedPayload)
+    .digest('hex');
+
+  return signatures.some((sig) => {
+    if (!/^[a-fA-F0-9]{64}$/.test(sig)) return false;
+    return safeCompareStrings(expectedHex, sig.toLowerCase());
+  });
+}
+
+async function createStripeCheckoutSession(params: {
+  secretKey: string;
+  currency: string;
+  origin: string;
+  orderId: number;
+  shopName: string;
+  customerUsername: string;
+  total: number;
+  itemsSummary: string;
+}): Promise<{ sessionId: string; checkoutUrl: string }> {
+  const unitMultiplier = ZERO_DECIMAL_CURRENCIES.has(params.currency.toLowerCase()) ? 1 : 100;
+  const unitAmount = Math.round(params.total * unitMultiplier);
+  if (unitAmount <= 0) {
+    throw new Error('Stripe Checkout requires an order total greater than 0.');
+  }
+
+  const form = new URLSearchParams();
+  form.set('mode', 'payment');
+  form.set('payment_method_types[0]', 'card');
+  form.set(
+    'success_url',
+    `${params.origin}/?stripe_success=1&order_id=${params.orderId}&session_id={CHECKOUT_SESSION_ID}`
+  );
+  form.set('cancel_url', `${params.origin}/?stripe_cancel=1&order_id=${params.orderId}`);
+  form.set('client_reference_id', String(params.orderId));
+  form.set('metadata[order_id]', String(params.orderId));
+  form.set('metadata[customer_username]', params.customerUsername.slice(0, 100));
+  form.set('line_items[0][quantity]', '1');
+  form.set('line_items[0][price_data][currency]', params.currency.toLowerCase());
+  form.set('line_items[0][price_data][unit_amount]', String(unitAmount));
+  form.set(
+    'line_items[0][price_data][product_data][name]',
+    `${params.shopName} · Order #${params.orderId}`.slice(0, 120)
+  );
+  if (params.itemsSummary) {
+    form.set(
+      'line_items[0][price_data][product_data][description]',
+      params.itemsSummary.replace(/\s+/g, ' ').slice(0, 220)
+    );
+  }
+
+  const response = await fetch('https://api.stripe.com/v1/checkout/sessions', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${params.secretKey}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: form.toString(),
+  });
+  const payload = (await response.json().catch(() => ({}))) as {
+    id?: string;
+    url?: string;
+    error?: { message?: string };
+  };
+  if (!response.ok || !payload.id || !payload.url) {
+    throw new Error(payload.error?.message || `Stripe rejected Checkout Session (${response.status}).`);
+  }
+  return { sessionId: payload.id, checkoutUrl: payload.url };
+}
+
+async function retrieveStripeCheckoutSession(
+  secretKey: string,
+  sessionId: string
+): Promise<{
+  id: string;
+  payment_status: string;
+  payment_intent?: string;
+  client_reference_id?: string;
+  metadata?: Record<string, string>;
+}> {
+  const response = await fetch(
+    `https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`,
+    {
+      headers: { Authorization: `Bearer ${secretKey}` },
+    }
+  );
+  const payload = (await response.json().catch(() => ({}))) as {
+    id?: string;
+    payment_status?: string;
+    payment_intent?: string;
+    client_reference_id?: string;
+    metadata?: Record<string, string>;
+    error?: { message?: string };
+  };
+  if (!response.ok || !payload.id) {
+    throw new Error(payload.error?.message || `Failed to verify Stripe session (${response.status}).`);
+  }
+  return {
+    id: payload.id,
+    payment_status: String(payload.payment_status || ''),
+    payment_intent: typeof payload.payment_intent === 'string' ? payload.payment_intent : undefined,
+    client_reference_id:
+      typeof payload.client_reference_id === 'string' ? payload.client_reference_id : undefined,
+    metadata: payload.metadata,
+  };
+}
+
+async function fulfillOrderById(
+  orderId: number,
+  actorLabel: string,
+  actorType: 'admin' | 'customer' | 'system',
+  paymentRefOverride = '',
+  ipAddress = ''
+): Promise<{
+  ok: boolean;
+  alreadyCompleted?: boolean;
+  deliveredCount: number;
+  error?: string;
+}> {
+  let errorMsg = '';
+  let alreadyCompleted = false;
+  let deliveredCount = 0;
+  let deliveredItems: string[] = [];
+  let hasManualDelivery = false;
+  let targetDiscordUserId: string | null = null;
+  let orderTotal = 0;
+  let customerUsername = '';
+
+  const tx = db.transaction(() => {
+    const order = db
+      .prepare(
+        'SELECT id, status, user_id, web_user_id, customer_username, order_type, total FROM orders WHERE id = ?'
+      )
+      .get(orderId) as
+      | {
+          id: number;
+          status: string;
+          user_id: number;
+          web_user_id: number | null;
+          customer_username: string;
+          order_type: string;
+          total: number;
+        }
+      | undefined;
+
+    if (!order) {
+      errorMsg = 'Order not found.';
+      return;
+    }
+    if (order.status === 'completed') {
+      alreadyCompleted = true;
+      return;
+    }
+    if (!['awaiting_payment', 'payment_submitted', 'ticket_open'].includes(order.status)) {
+      errorMsg = `Order cannot be approved from status: ${order.status}`;
+      return;
+    }
+
+    orderTotal = order.total;
+    customerUsername = order.customer_username;
+    if (order.web_user_id) {
+      const wu = db
+        .prepare('SELECT discord_user_id FROM web_users WHERE id = ?')
+        .get(order.web_user_id) as { discord_user_id: string | null } | undefined;
+      targetDiscordUserId = wu?.discord_user_id || null;
+    } else if (String(order.user_id).length >= 15) {
+      targetDiscordUserId = String(order.user_id);
+    }
+
+    const items = db
+      .prepare(
+        `SELECT oi.product_id, oi.product_name, oi.quantity,
+                COALESCE(p.delivery_type, 'automatic') as delivery_type
+         FROM order_items oi
+         LEFT JOIN products p ON p.id = oi.product_id
+         WHERE oi.order_id = ?`
+      )
+      .all(orderId) as Array<{
+      product_id: number;
+      product_name: string;
+      quantity: number;
+      delivery_type: 'automatic' | 'manual';
+    }>;
+
+    hasManualDelivery =
+      order.order_type === 'manual_ticket' || items.some((i) => i.delivery_type === 'manual');
+
+    const selectedStock: Array<{ id: number; item: string }> = [];
+    const manualDeductions: Array<{ product_id: number; product_name: string; quantity: number }> = [];
+    for (const item of items) {
+      if (item.product_id <= 0) continue;
+      if (item.delivery_type === 'manual') {
+        const prodRow = db
+          .prepare('SELECT COALESCE(manual_stock, 0) as cnt FROM products WHERE id = ?')
+          .get(item.product_id) as { cnt: number } | undefined;
+        const avail = prodRow?.cnt ?? 0;
+        if (avail < item.quantity) {
+          errorMsg = `Insufficient manual stock for ${item.product_name} (need ${item.quantity}, have ${avail}). Update stock first.`;
+          return;
+        }
+        manualDeductions.push({
+          product_id: item.product_id,
+          product_name: item.product_name,
+          quantity: item.quantity,
+        });
+        continue;
+      }
+      const stockRows = db
+        .prepare(
+          'SELECT id, item FROM stock WHERE product_id = ? AND order_id IS NULL ORDER BY id ASC LIMIT ?'
+        )
+        .all(item.product_id, item.quantity) as Array<{ id: number; item: string }>;
+      if (stockRows.length < item.quantity) {
+        errorMsg = `Insufficient stock for ${item.product_name}. Add stock first.`;
+        return;
+      }
+      for (const s of stockRows) selectedStock.push(s);
+    }
+
+    const assignStmt = db.prepare('UPDATE stock SET order_id = ? WHERE id = ? AND order_id IS NULL');
+    for (const s of selectedStock) {
+      assignStmt.run(orderId, s.id);
+      deliveredItems.push(s.item);
+      deliveredCount += 1;
+    }
+
+    const deductManualStmt = db.prepare(
+      'UPDATE products SET manual_stock = manual_stock - ? WHERE id = ? AND COALESCE(manual_stock, 0) >= ?'
+    );
+    for (const m of manualDeductions) {
+      const upd = deductManualStmt.run(m.quantity, m.product_id, m.quantity);
+      if (upd.changes === 0) {
+        errorMsg = `Insufficient manual stock for ${m.product_name}.`;
+        throw new Error(errorMsg);
+      }
+      deliveredCount += m.quantity;
+    }
+
+    if (paymentRefOverride) {
+      db.prepare(
+        "UPDATE orders SET status = 'completed', payment_method = 'STRIPE', payment_reference = ?, updated_at = ? WHERE id = ?"
+      ).run(paymentRefOverride.slice(0, 200), nowIso(), orderId);
+    } else {
+      db.prepare("UPDATE orders SET status = 'completed', updated_at = ? WHERE id = ?").run(
+        nowIso(),
+        orderId
+      );
+    }
+  });
+
+  try {
+    tx();
+  } catch (err) {
+    if (!errorMsg) errorMsg = err instanceof Error ? err.message : 'Failed to fulfill order.';
+  }
+
+  if (alreadyCompleted) {
+    return { ok: true, alreadyCompleted: true, deliveredCount: 0 };
+  }
+  if (errorMsg) {
+    return { ok: false, deliveredCount: 0, error: errorMsg };
+  }
+
+  logSecurityEvent(
+    actorLabel,
+    actorType,
+    paymentRefOverride ? 'STRIPE_PAYMENT_VERIFIED' : 'ORDER_APPROVE',
+    `Approved & delivered order #${orderId} (${deliveredCount} units)`,
+    ipAddress
+  );
+
+  const settings = getShopSettings();
+  const manualNote = hasManualDelivery ? buildManualDeliveryNote(settings.ownerDiscordId) : '';
+  const dmLines: string[] = [];
+  if (deliveredItems.length > 0) {
+    dmLines.push('**Delivered Items:**\n' + deliveredItems.map((x) => `\`${x}\``).join('\n'));
+  }
+  if (manualNote) {
+    dmLines.push(`**Manual Delivery Instructions:**\n${manualNote}`);
+  }
+  if (dmLines.length === 0) {
+    dmLines.push('Your order is marked **PAID** and completed.');
+  }
+
+  await sendDiscordDM(targetDiscordUserId, {
+    title: `${settings.shopName} · Order #${orderId} PAID & Completed`,
+    description: dmLines.join('\n\n').slice(0, 3800),
+    color: 0x10b981,
+    fields: [
+      { name: 'Invoice', value: `INV-${String(orderId).padStart(5, '0')}`, inline: true },
+      { name: 'Stamp', value: 'PAID', inline: true },
+      { name: 'Total', value: `${settings.currency}${orderTotal.toFixed(2)}`, inline: true },
+    ],
+  });
+
+  await postLogEmbed({
+    title: paymentRefOverride
+      ? `Stripe Payment Verified · Order #${orderId}`
+      : `Order #${orderId} Approved & Delivered`,
+    color: 0x10b981,
+    fields: [
+      { name: 'Customer', value: customerUsername || 'Member', inline: true },
+      { name: 'Verified By', value: actorLabel, inline: true },
+      { name: 'Auto Units Delivered', value: String(deliveredCount), inline: true },
+    ],
+  });
+
+  return { ok: true, deliveredCount };
 }
 
 // --------------------------- PUBLIC & STOREFRONT ---------------------------
@@ -139,6 +564,10 @@ app.get('/api/shop/info', (_req, res) => {
     currency: settings.currency,
     paymentInstructions: settings.paymentInstructions,
     ownerDiscordId: settings.ownerDiscordId,
+    cryptoAddresses: settings.cryptoAddresses,
+    stripeEnabled: settings.stripeEnabled,
+    stripePublishableKey: settings.stripePublishableKey,
+    stripeCurrency: settings.stripeCurrency,
     discordConnected: discordConfigured,
   });
 });
@@ -555,13 +984,52 @@ app.post('/api/customer/discount/check', requireCustomer, (req, res) => {
   res.json({ code: d.code, percent: d.percent });
 });
 
+const VALID_CRYPTO_METHODS = new Set(['LTC', 'BTC', 'ETH', 'SOL']);
+const VALID_CHECKOUT_METHODS = new Set(['LTC', 'BTC', 'ETH', 'SOL', 'STRIPE']);
+
 app.post('/api/customer/checkout', requireCustomer, async (req: AuthedRequest, res) => {
   const mode = req.body?.mode === 'manual_ticket' ? 'manual_ticket' : 'auto_buy';
   const discountCode =
     typeof req.body?.discountCode === 'string' ? req.body.discountCode.trim().toUpperCase() : '';
+  const rawMethod =
+    typeof req.body?.paymentMethod === 'string' ? req.body.paymentMethod.trim().toUpperCase() : '';
   const paymentReference =
     typeof req.body?.paymentReference === 'string' ? req.body.paymentReference.trim().slice(0, 200) : '';
   const notes = typeof req.body?.notes === 'string' ? req.body.notes.trim().slice(0, 500) : '';
+
+  if (mode === 'auto_buy' && !VALID_CHECKOUT_METHODS.has(rawMethod)) {
+    res.status(400).json({
+      error: 'Please select a payment method (LTC, BTC, ETH, SOL, or Stripe Card) before checking out.',
+    });
+    return;
+  }
+
+  const resolvedPaymentMethod = VALID_CHECKOUT_METHODS.has(rawMethod)
+    ? rawMethod
+    : mode === 'manual_ticket'
+      ? 'MANUAL_TICKET'
+      : '';
+
+  const settingsSnapshot = getShopSettings();
+  const stripeSecrets = getStripeSecrets();
+  if (resolvedPaymentMethod === 'STRIPE' && !stripeSecrets.secretKey) {
+    res.status(400).json({
+      error: 'Stripe is not configured yet. Add STRIPE_SECRET_KEY in .env or Admin → Bot & Env Config.',
+    });
+    return;
+  }
+  if (
+    VALID_CRYPTO_METHODS.has(resolvedPaymentMethod) &&
+    !settingsSnapshot.cryptoAddresses[resolvedPaymentMethod as 'LTC' | 'BTC' | 'ETH' | 'SOL']
+  ) {
+    const anyConfigured = Object.values(settingsSnapshot.cryptoAddresses).some(Boolean);
+    if (anyConfigured) {
+      res.status(400).json({
+        error: `${resolvedPaymentMethod} wallet address is not configured yet. Select a configured coin or contact staff.`,
+      });
+      return;
+    }
+  }
 
   const cartItems = db
     .prepare(
@@ -659,7 +1127,7 @@ app.post('/api/customer/checkout', requireCustomer, async (req: AuthedRequest, r
         discountAmount,
         status,
         paymentReference,
-        mode === 'manual_ticket' ? 'manual_ticket' : 'auto_buy',
+        resolvedPaymentMethod,
         notes,
         ts,
         ts
@@ -700,6 +1168,49 @@ app.post('/api/customer/checkout', requireCustomer, async (req: AuthedRequest, r
     )
     .join('\n');
 
+  let checkoutUrl = '';
+  let stripeSessionId = '';
+  if (resolvedPaymentMethod === 'STRIPE') {
+    try {
+      const sessionRes = await createStripeCheckoutSession({
+        secretKey: stripeSecrets.secretKey,
+        currency: stripeSecrets.currency,
+        origin: getPublicOrigin(req),
+        orderId: resultOrderId,
+        shopName: settings.shopName,
+        customerUsername: req.customer!.username,
+        total,
+        itemsSummary,
+      });
+      checkoutUrl = sessionRes.checkoutUrl;
+      stripeSessionId = sessionRes.sessionId;
+      db.prepare('UPDATE orders SET stripe_session_id = ?, updated_at = ? WHERE id = ?').run(
+        stripeSessionId,
+        nowIso(),
+        resultOrderId
+      );
+    } catch (err) {
+      const rollbackTx = db.transaction(() => {
+        const restoreCart = db.prepare(
+          'INSERT OR REPLACE INTO carts (user_id, product_id, quantity) VALUES (?, ?, ?)'
+        );
+        for (const item of cartItems) {
+          restoreCart.run(req.customer!.id, item.product_id, item.quantity);
+        }
+        if (discountCode) {
+          db.prepare('UPDATE discounts SET uses = MAX(0, uses - 1) WHERE code = ?').run(discountCode);
+        }
+        db.prepare('DELETE FROM order_items WHERE order_id = ?').run(resultOrderId);
+        db.prepare('DELETE FROM orders WHERE id = ?').run(resultOrderId);
+      });
+      rollbackTx();
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to start Stripe Checkout session.',
+      });
+      return;
+    }
+  }
+
   let channelId: string | null = null;
   let discordDispatched = false;
 
@@ -723,10 +1234,14 @@ app.post('/api/customer/checkout', requireCustomer, async (req: AuthedRequest, r
       color: 0x10b981,
       fields: [
         { name: 'Customer', value: req.customer!.username, inline: true },
+        { name: 'Payment Method', value: resolvedPaymentMethod, inline: true },
         { name: 'Total', value: `${settings.currency}${total.toFixed(2)}`, inline: true },
         {
           name: 'Payment Ref',
-          value: paymentReference || 'Awaiting reference',
+          value:
+            resolvedPaymentMethod === 'STRIPE'
+              ? `Stripe Session ${stripeSessionId}`
+              : paymentReference || 'Awaiting reference',
           inline: true,
         },
         { name: 'Items', value: itemsSummary.slice(0, 1000) },
@@ -734,7 +1249,6 @@ app.post('/api/customer/checkout', requireCustomer, async (req: AuthedRequest, r
     });
   }
 
-  // Send purchase confirmation directly to buyer's Discord DMs (safely ignored if DMs are disabled)
   const invoiceNumber = `INV-${String(resultOrderId).padStart(5, '0')}`;
   await sendDiscordDM(req.customer!.discordUserId, {
     title: `${settings.shopName} · Purchase Details #${resultOrderId}`,
@@ -744,6 +1258,7 @@ app.post('/api/customer/checkout', requireCustomer, async (req: AuthedRequest, r
     color: 0x3b82f6,
     fields: [
       { name: 'Invoice', value: invoiceNumber, inline: true },
+      { name: 'Payment Method', value: resolvedPaymentMethod, inline: true },
       { name: 'Status Stamp', value: 'UNPAID (Pending Verification)', inline: true },
       { name: 'Total', value: `${settings.currency}${total.toFixed(2)}`, inline: true },
       { name: 'Items', value: itemsSummary.slice(0, 1000) },
@@ -754,18 +1269,157 @@ app.post('/api/customer/checkout', requireCustomer, async (req: AuthedRequest, r
   res.status(201).json({
     orderId: resultOrderId,
     mode,
+    paymentMethod: resolvedPaymentMethod,
     total,
     channelId,
     discordDispatched,
     hasManualDelivery,
     manualDeliveryNote,
+    checkoutUrl,
+    stripeSessionId,
   });
+});
+
+app.post('/api/customer/orders/:id/stripe-session', requireCustomer, async (req: AuthedRequest, res) => {
+  const orderId = Number(req.params.id);
+  if (!Number.isInteger(orderId) || orderId <= 0) {
+    res.status(400).json({ error: 'Invalid order ID.' });
+    return;
+  }
+  const order = db
+    .prepare('SELECT id, web_user_id, status, total FROM orders WHERE id = ?')
+    .get(orderId) as { id: number; web_user_id: number; status: string; total: number } | undefined;
+
+  if (!order || order.web_user_id !== req.customer!.id) {
+    res.status(404).json({ error: 'Order not found.' });
+    return;
+  }
+  if (!['awaiting_payment', 'ticket_open'].includes(order.status)) {
+    res.status(400).json({ error: 'This order is no longer awaiting payment.' });
+    return;
+  }
+
+  const stripe = getStripeSecrets();
+  if (!stripe.secretKey) {
+    res.status(400).json({
+      error: 'Stripe is not configured yet. Add STRIPE_SECRET_KEY in .env or Admin → Bot & Env Config.',
+    });
+    return;
+  }
+
+  const items = db
+    .prepare('SELECT product_name, quantity FROM order_items WHERE order_id = ?')
+    .all(orderId) as Array<{ product_name: string; quantity: number }>;
+  const itemsSummary = items.map((i) => `${i.product_name} × ${i.quantity}`).join(', ');
+  const settings = getShopSettings();
+
+  try {
+    const sessionRes = await createStripeCheckoutSession({
+      secretKey: stripe.secretKey,
+      currency: stripe.currency,
+      origin: getPublicOrigin(req),
+      orderId,
+      shopName: settings.shopName,
+      customerUsername: req.customer!.username,
+      total: order.total,
+      itemsSummary,
+    });
+    db.prepare(
+      "UPDATE orders SET payment_method = 'STRIPE', stripe_session_id = ?, updated_at = ? WHERE id = ?"
+    ).run(sessionRes.sessionId, nowIso(), orderId);
+
+    res.json({
+      checkoutUrl: sessionRes.checkoutUrl,
+      sessionId: sessionRes.sessionId,
+      paymentMethod: 'STRIPE',
+    });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Unable to start Stripe Checkout session.',
+    });
+  }
+});
+
+app.post('/api/customer/orders/:id/verify-stripe', requireCustomer, async (req: AuthedRequest, res) => {
+  const orderId = Number(req.params.id);
+  if (!Number.isInteger(orderId) || orderId <= 0) {
+    res.status(400).json({ error: 'Invalid order ID.' });
+    return;
+  }
+  const order = db
+    .prepare('SELECT id, web_user_id, status, stripe_session_id FROM orders WHERE id = ?')
+    .get(orderId) as
+    | { id: number; web_user_id: number; status: string; stripe_session_id: string }
+    | undefined;
+
+  if (!order || order.web_user_id !== req.customer!.id) {
+    res.status(404).json({ error: 'Order not found.' });
+    return;
+  }
+  if (order.status === 'completed') {
+    res.json({ ok: true, status: 'completed', alreadyCompleted: true, deliveredCount: 0 });
+    return;
+  }
+  if (!['awaiting_payment', 'payment_submitted', 'ticket_open'].includes(order.status)) {
+    res.status(400).json({ error: `Order status is ${order.status}.` });
+    return;
+  }
+
+  const requestedSid = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
+  const sessionId = (order.stripe_session_id || '').trim() || requestedSid;
+  if (!sessionId || (order.stripe_session_id && requestedSid && requestedSid !== order.stripe_session_id)) {
+    res.status(400).json({ error: 'No matching Stripe checkout session found for this order.' });
+    return;
+  }
+
+  const stripe = getStripeSecrets();
+  if (!stripe.secretKey) {
+    res.status(400).json({
+      error: 'Stripe is not configured yet. Add STRIPE_SECRET_KEY in .env or Admin → Bot & Env Config.',
+    });
+    return;
+  }
+
+  try {
+    const session = await retrieveStripeCheckoutSession(stripe.secretKey, sessionId);
+    const metaOrderId = String(session.metadata?.order_id || session.client_reference_id || '');
+    if (metaOrderId && metaOrderId !== String(orderId)) {
+      res.status(400).json({ error: 'Stripe session does not match this order.' });
+      return;
+    }
+    if (session.payment_status.toLowerCase() !== 'paid') {
+      res.status(400).json({
+        error: `Stripe reports payment status "${session.payment_status}". Complete payment on the Stripe page first.`,
+      });
+      return;
+    }
+
+    const paymentRef = String(session.payment_intent || session.id).slice(0, 180);
+    const fulfill = await fulfillOrderById(
+      orderId,
+      req.customer!.username,
+      'customer',
+      paymentRef,
+      getClientIp(req)
+    );
+    if (!fulfill.ok) {
+      res.status(400).json({ error: fulfill.error || 'Failed to deliver order.' });
+      return;
+    }
+    res.json({ ok: true, status: 'completed', deliveredCount: fulfill.deliveredCount });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Unable to verify Stripe payment.',
+    });
+  }
 });
 
 app.post('/api/customer/orders/:id/payment-ref', requireCustomer, async (req: AuthedRequest, res) => {
   const orderId = Number(req.params.id);
   const reference =
     typeof req.body?.reference === 'string' ? req.body.reference.trim().slice(0, 200) : '';
+  const rawMethod =
+    typeof req.body?.paymentMethod === 'string' ? req.body.paymentMethod.trim().toUpperCase() : '';
 
   if (!Number.isInteger(orderId) || orderId <= 0 || reference.length < 3) {
     res.status(400).json({ error: 'Valid order ID and payment reference (min 3 chars) required.' });
@@ -773,8 +1427,8 @@ app.post('/api/customer/orders/:id/payment-ref', requireCustomer, async (req: Au
   }
 
   const order = db
-    .prepare('SELECT id, web_user_id, status FROM orders WHERE id = ?')
-    .get(orderId) as { id: number; web_user_id: number; status: string } | undefined;
+    .prepare('SELECT id, web_user_id, status, payment_method FROM orders WHERE id = ?')
+    .get(orderId) as { id: number; web_user_id: number; status: string; payment_method: string } | undefined;
 
   if (!order || order.web_user_id !== req.customer!.id) {
     res.status(404).json({ error: 'Order not found.' });
@@ -786,26 +1440,40 @@ app.post('/api/customer/orders/:id/payment-ref', requireCustomer, async (req: Au
     return;
   }
 
+  const chosenMethod = VALID_CRYPTO_METHODS.has(rawMethod)
+    ? rawMethod
+    : VALID_CRYPTO_METHODS.has((order.payment_method || '').toUpperCase())
+      ? order.payment_method.toUpperCase()
+      : '';
+
+  if (!chosenMethod) {
+    res.status(400).json({
+      error: 'Please select a cryptocurrency payment method (LTC, BTC, ETH, or SOL) before submitting TXID.',
+    });
+    return;
+  }
+
   db.prepare(
-    "UPDATE orders SET payment_reference = ?, status = 'payment_submitted', updated_at = ? WHERE id = ?"
-  ).run(reference, nowIso(), orderId);
+    "UPDATE orders SET payment_reference = ?, payment_method = ?, status = 'payment_submitted', updated_at = ? WHERE id = ?"
+  ).run(reference, chosenMethod, nowIso(), orderId);
 
   await postLogEmbed({
     title: `Payment Reference Submitted · Order #${orderId}`,
     color: 0xf59e0b,
     fields: [
       { name: 'Customer', value: req.customer!.username, inline: true },
+      { name: 'Payment Method', value: chosenMethod, inline: true },
       { name: 'Reference', value: `\`${reference}\``, inline: true },
     ],
   });
 
-  res.json({ ok: true });
+  res.json({ ok: true, paymentMethod: chosenMethod });
 });
 
 app.get('/api/customer/orders', requireCustomer, (req: AuthedRequest, res) => {
   const orders = db
     .prepare(
-      `SELECT id, order_type, total, discount_code, discount_amount, status, payment_reference, channel_id, notes, created_at, updated_at
+      `SELECT id, order_type, total, discount_code, discount_amount, status, payment_reference, payment_method, stripe_session_id, channel_id, notes, created_at, updated_at
        FROM orders
        WHERE web_user_id = ?
        ORDER BY id DESC`
@@ -818,6 +1486,8 @@ app.get('/api/customer/orders', requireCustomer, (req: AuthedRequest, res) => {
     discount_amount: number;
     status: string;
     payment_reference: string;
+    payment_method: string;
+    stripe_session_id: string;
     channel_id: string;
     notes: string;
     created_at: string;
@@ -861,7 +1531,7 @@ app.get('/api/customer/orders/:id/bill', requireCustomer, (req: AuthedRequest, r
 
   const order = db
     .prepare(
-      `SELECT id, customer_username, order_type, total, discount_code, discount_amount, status, payment_reference, notes, created_at, updated_at
+      `SELECT id, customer_username, order_type, total, discount_code, discount_amount, status, payment_reference, payment_method, stripe_session_id, notes, created_at, updated_at
        FROM orders
        WHERE id = ? AND web_user_id = ?`
     )
@@ -875,6 +1545,8 @@ app.get('/api/customer/orders/:id/bill', requireCustomer, (req: AuthedRequest, r
         discount_amount: number;
         status: string;
         payment_reference: string;
+        payment_method: string;
+        stripe_session_id: string;
         notes: string;
         created_at: string;
         updated_at: string;
@@ -1514,7 +2186,7 @@ app.get('/api/admin/orders', requireAdmin('manage_orders'), (_req, res) => {
   const orders = db
     .prepare(
       `SELECT id, customer_username, order_type, total, discount_code, discount_amount, status,
-              payment_reference, channel_id, notes, created_at, updated_at
+              payment_reference, payment_method, channel_id, notes, created_at, updated_at
        FROM orders
        ORDER BY id DESC LIMIT 200`
     )
@@ -1539,187 +2211,19 @@ app.post('/api/admin/orders/:id/approve', requireAdmin('manage_orders'), async (
     return;
   }
 
-  let errorMsg = '';
-  let deliveredCount = 0;
-  let deliveredItems: string[] = [];
-  let hasManualDelivery = false;
-  let targetDiscordUserId: string | null = null;
-  let orderTotal = 0;
-  let customerUsername = '';
-
-  const tx = db.transaction(() => {
-    const order = db
-      .prepare(
-        'SELECT id, status, user_id, web_user_id, customer_username, order_type, total FROM orders WHERE id = ?'
-      )
-      .get(orderId) as
-      | {
-          id: number;
-          status: string;
-          user_id: number;
-          web_user_id: number | null;
-          customer_username: string;
-          order_type: string;
-          total: number;
-        }
-      | undefined;
-
-    if (!order) {
-      errorMsg = 'Order not found.';
-      return;
-    }
-    if (!['awaiting_payment', 'payment_submitted', 'ticket_open'].includes(order.status)) {
-      errorMsg = `Order cannot be approved from status: ${order.status}`;
-      return;
-    }
-
-    orderTotal = order.total;
-    customerUsername = order.customer_username;
-    if (order.web_user_id) {
-      const wu = db
-        .prepare('SELECT discord_user_id FROM web_users WHERE id = ?')
-        .get(order.web_user_id) as { discord_user_id: string | null } | undefined;
-      targetDiscordUserId = wu?.discord_user_id || null;
-    } else if (String(order.user_id).length >= 15) {
-      targetDiscordUserId = String(order.user_id);
-    }
-
-    const items = db
-      .prepare(
-        `SELECT oi.product_id, oi.product_name, oi.quantity,
-                COALESCE(p.delivery_type, 'automatic') as delivery_type
-         FROM order_items oi
-         LEFT JOIN products p ON p.id = oi.product_id
-         WHERE oi.order_id = ?`
-      )
-      .all(orderId) as Array<{
-      product_id: number;
-      product_name: string;
-      quantity: number;
-      delivery_type: 'automatic' | 'manual';
-    }>;
-
-    hasManualDelivery =
-      order.order_type === 'manual_ticket' || items.some((i) => i.delivery_type === 'manual');
-
-    const selectedStock: Array<{ id: number; item: string }> = [];
-    const manualDeductions: Array<{ product_id: number; product_name: string; quantity: number }> = [];
-    for (const item of items) {
-      if (item.product_id <= 0) {
-        continue;
-      }
-      if (item.delivery_type === 'manual') {
-        const prodRow = db
-          .prepare('SELECT COALESCE(manual_stock, 0) as cnt FROM products WHERE id = ?')
-          .get(item.product_id) as { cnt: number } | undefined;
-        const avail = prodRow?.cnt ?? 0;
-        if (avail < item.quantity) {
-          errorMsg = `Insufficient manual stock for ${item.product_name} (need ${item.quantity}, have ${avail}). Update stock first.`;
-          return;
-        }
-        manualDeductions.push({
-          product_id: item.product_id,
-          product_name: item.product_name,
-          quantity: item.quantity,
-        });
-        continue;
-      }
-      const stockRows = db
-        .prepare(
-          'SELECT id, item FROM stock WHERE product_id = ? AND order_id IS NULL ORDER BY id ASC LIMIT ?'
-        )
-        .all(item.product_id, item.quantity) as Array<{ id: number; item: string }>;
-      if (stockRows.length < item.quantity) {
-        errorMsg = `Insufficient stock for ${item.product_name}. Add stock first.`;
-        return;
-      }
-      for (const s of stockRows) {
-        selectedStock.push(s);
-      }
-    }
-
-    const assignStmt = db.prepare('UPDATE stock SET order_id = ? WHERE id = ? AND order_id IS NULL');
-    for (const s of selectedStock) {
-      assignStmt.run(orderId, s.id);
-      deliveredItems.push(s.item);
-      deliveredCount += 1;
-    }
-
-    const deductManualStmt = db.prepare(
-      'UPDATE products SET manual_stock = manual_stock - ? WHERE id = ? AND COALESCE(manual_stock, 0) >= ?'
-    );
-    for (const m of manualDeductions) {
-      const upd = deductManualStmt.run(m.quantity, m.product_id, m.quantity);
-      if (upd.changes === 0) {
-        errorMsg = `Insufficient manual stock for ${m.product_name}.`;
-        throw new Error(errorMsg);
-      }
-      deliveredCount += m.quantity;
-    }
-
-    db.prepare("UPDATE orders SET status = 'completed', updated_at = ? WHERE id = ?").run(
-      nowIso(),
-      orderId
-    );
-  });
-
-  try {
-    tx();
-  } catch (err) {
-    if (!errorMsg) {
-      errorMsg = err instanceof Error ? err.message : 'Failed to approve order.';
-    }
-  }
-
-  if (errorMsg) {
-    res.status(400).json({ error: errorMsg });
+  const result = await fulfillOrderById(
+    orderId,
+    req.admin!.username,
+    'admin',
+    '',
+    getClientIp(req)
+  );
+  if (!result.ok) {
+    res.status(400).json({ error: result.error || 'Failed to approve order.' });
     return;
   }
 
-  logSecurityEvent(
-    req.admin!.username,
-    'admin',
-    'ORDER_APPROVE',
-    `Approved and delivered order #${orderId} (${deliveredCount} auto units)`,
-    getClientIp(req)
-  );
-
-  const settings = getShopSettings();
-  const manualNote = hasManualDelivery ? buildManualDeliveryNote(settings.ownerDiscordId) : '';
-  const dmLines: string[] = [];
-  if (deliveredItems.length > 0) {
-    dmLines.push('**Delivered Items:**\n' + deliveredItems.map((x) => `\`${x}\``).join('\n'));
-  }
-  if (manualNote) {
-    dmLines.push(`**Manual Delivery Instructions:**\n${manualNote}`);
-  }
-  if (dmLines.length === 0) {
-    dmLines.push('Your order is marked **PAID** and completed.');
-  }
-
-  // Always attempt DM delivery; silently ignored if user closed DMs
-  await sendDiscordDM(targetDiscordUserId, {
-    title: `${settings.shopName} · Order #${orderId} PAID & Completed`,
-    description: dmLines.join('\n\n').slice(0, 3800),
-    color: 0x10b981,
-    fields: [
-      { name: 'Invoice', value: `INV-${String(orderId).padStart(5, '0')}`, inline: true },
-      { name: 'Stamp', value: 'PAID', inline: true },
-      { name: 'Total', value: `${settings.currency}${orderTotal.toFixed(2)}`, inline: true },
-    ],
-  });
-
-  await postLogEmbed({
-    title: `Order #${orderId} Approved & Delivered`,
-    color: 0x10b981,
-    fields: [
-      { name: 'Customer', value: customerUsername || 'Member', inline: true },
-      { name: 'Approved By', value: req.admin!.username, inline: true },
-      { name: 'Auto Units Delivered', value: String(deliveredCount), inline: true },
-    ],
-  });
-
-  res.json({ ok: true, deliveredCount });
+  res.json({ ok: true, deliveredCount: result.deliveredCount });
 });
 
 app.post('/api/admin/orders/:id/reject', requireAdmin('manage_orders'), (req: AuthedRequest, res) => {
@@ -2172,6 +2676,7 @@ app.patch('/api/admin/shop-settings', requireAdmin('manage_products'), (req: Aut
   const upsert = db.prepare(
     'INSERT INTO shop_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
   );
+  const envUpdates: Record<string, string | null> = {};
   if (typeof req.body?.shopName === 'string' && req.body.shopName.trim()) {
     upsert.run('shop_name', req.body.shopName.trim().slice(0, 60));
   }
@@ -2187,11 +2692,32 @@ app.patch('/api/admin/shop-settings', requireAdmin('manage_products'), (req: Aut
   if (typeof req.body?.ownerDiscordId === 'string') {
     upsert.run('owner_discord_id', req.body.ownerDiscordId.trim().slice(0, 64));
   }
+  const cryptoFields: Array<[string, string, string]> = [
+    ['ltcAddress', 'ltc_address', 'LTC_ADDRESS'],
+    ['btcAddress', 'btc_address', 'BTC_ADDRESS'],
+    ['ethAddress', 'eth_address', 'ETH_ADDRESS'],
+    ['solAddress', 'sol_address', 'SOL_ADDRESS'],
+  ];
+  for (const [bodyKey, dbKey, envKey] of cryptoFields) {
+    if (typeof req.body?.[bodyKey] === 'string') {
+      const cleaned = sanitizeEnvLineValue(req.body[bodyKey]).slice(0, 160);
+      upsert.run(dbKey, cleaned);
+      process.env[envKey] = cleaned;
+      envUpdates[envKey] = cleaned;
+    }
+  }
+  if (Object.keys(envUpdates).length > 0) {
+    try {
+      upsertEnvFile(envUpdates);
+    } catch {
+      // Non-fatal if .env is read-only
+    }
+  }
   logSecurityEvent(
     req.admin!.username,
     'admin',
     'SHOP_SETTINGS_UPDATED',
-    'Updated shop branding / logo settings',
+    'Updated shop branding / wallet settings',
     getClientIp(req)
   );
   res.json({ settings: getShopSettings() });
@@ -2277,6 +2803,16 @@ app.get('/api/admin/env-config', requireAdmin(), requireSuperAdmin, (_req, res) 
       currency: cfg.currency,
       paymentInstructions: cfg.paymentInstructions,
       ownerDiscordId: cfg.ownerDiscordId,
+      ltcAddress: cfg.ltcAddress,
+      btcAddress: cfg.btcAddress,
+      ethAddress: cfg.ethAddress,
+      solAddress: cfg.solAddress,
+      stripePublishableKey: cfg.stripePublishableKey,
+      stripeCurrency: cfg.stripeCurrency,
+      stripeSecretConfigured: cfg.stripeSecretConfigured,
+      stripeSecretHint: cfg.stripeSecretHint,
+      stripeWebhookConfigured: cfg.stripeWebhookConfigured,
+      stripeWebhookHint: cfg.stripeWebhookHint,
       guildId: cfg.guildId,
       staffRoleId: cfg.staffRoleId,
       verifiedRoleId: cfg.verifiedRoleId,
@@ -2325,6 +2861,73 @@ app.patch('/api/admin/env-config', requireAdmin(), requireSuperAdmin, async (req
       process.env[envKey] = cleaned;
       envUpdates[envKey] = cleaned;
     }
+  }
+
+  const cryptoEnvFields: Array<[string, string, string]> = [
+    ['ltcAddress', 'ltc_address', 'LTC_ADDRESS'],
+    ['btcAddress', 'btc_address', 'BTC_ADDRESS'],
+    ['ethAddress', 'eth_address', 'ETH_ADDRESS'],
+    ['solAddress', 'sol_address', 'SOL_ADDRESS'],
+  ];
+  for (const [bodyKey, dbKey, envKey] of cryptoEnvFields) {
+    if (typeof body[bodyKey] === 'string') {
+      const cleaned = sanitizeEnvLineValue(body[bodyKey]).slice(0, 160);
+      upsert.run(dbKey, cleaned);
+      process.env[envKey] = cleaned;
+      envUpdates[envKey] = cleaned;
+    }
+  }
+
+  if (typeof body.stripePublishableKey === 'string') {
+    const pk = sanitizeEnvLineValue(body.stripePublishableKey).slice(0, 240);
+    if (pk && (!pk.startsWith('pk_') || /\s/.test(pk))) {
+      res.status(400).json({ error: 'STRIPE_PUBLISHABLE_KEY must start with pk_ or be empty.' });
+      return;
+    }
+    upsert.run('stripe_publishable_key', pk);
+    process.env.STRIPE_PUBLISHABLE_KEY = pk;
+    envUpdates.STRIPE_PUBLISHABLE_KEY = pk;
+  }
+
+  if (typeof body.stripeCurrency === 'string') {
+    const sc = sanitizeEnvLineValue(body.stripeCurrency).toLowerCase() || 'usd';
+    if (!/^[a-z]{3}$/.test(sc)) {
+      res.status(400).json({ error: 'STRIPE_CURRENCY must be a 3-letter ISO code (e.g. usd, eur, gbp).' });
+      return;
+    }
+    upsert.run('stripe_currency', sc);
+    process.env.STRIPE_CURRENCY = sc;
+    envUpdates.STRIPE_CURRENCY = sc;
+  }
+
+  if (body.clearStripeSecretKey === true) {
+    db.prepare("DELETE FROM shop_settings WHERE key = 'stripe_secret_key'").run();
+    delete process.env.STRIPE_SECRET_KEY;
+    envUpdates.STRIPE_SECRET_KEY = '';
+  } else if (typeof body.stripeSecretKey === 'string' && body.stripeSecretKey.trim()) {
+    const sk = sanitizeEnvLineValue(body.stripeSecretKey);
+    if (/[\s\r\n]/.test(sk) || (!(sk.startsWith('sk_') || sk.startsWith('rk_')) || sk.length < 20 || sk.length > 240)) {
+      res.status(400).json({ error: 'STRIPE_SECRET_KEY must start with sk_ or rk_.' });
+      return;
+    }
+    upsert.run('stripe_secret_key', sk);
+    process.env.STRIPE_SECRET_KEY = sk;
+    envUpdates.STRIPE_SECRET_KEY = sk;
+  }
+
+  if (body.clearStripeWebhookSecret === true) {
+    db.prepare("DELETE FROM shop_settings WHERE key = 'stripe_webhook_secret'").run();
+    delete process.env.STRIPE_WEBHOOK_SECRET;
+    envUpdates.STRIPE_WEBHOOK_SECRET = '';
+  } else if (typeof body.stripeWebhookSecret === 'string' && body.stripeWebhookSecret.trim()) {
+    const wh = sanitizeEnvLineValue(body.stripeWebhookSecret);
+    if (/[\s\r\n]/.test(wh) || !wh.startsWith('whsec_') || wh.length < 20 || wh.length > 240) {
+      res.status(400).json({ error: 'STRIPE_WEBHOOK_SECRET must start with whsec_.' });
+      return;
+    }
+    upsert.run('stripe_webhook_secret', wh);
+    process.env.STRIPE_WEBHOOK_SECRET = wh;
+    envUpdates.STRIPE_WEBHOOK_SECRET = wh;
   }
 
   if (typeof body.shopName === 'string' && body.shopName.trim()) {
@@ -2389,7 +2992,7 @@ app.patch('/api/admin/env-config', requireAdmin(), requireSuperAdmin, async (req
     req.admin!.username,
     'admin',
     'ENV_CONFIG_UPDATED',
-    tokenChanged ? 'Updated Discord bot config and rotated bot token' : 'Updated Discord bot env settings',
+    tokenChanged ? 'Updated Discord/Stripe config and rotated bot token' : 'Updated Discord/Stripe env settings',
     getClientIp(req)
   );
 
@@ -2400,6 +3003,16 @@ app.patch('/api/admin/env-config', requireAdmin(), requireSuperAdmin, async (req
       currency: updated.currency,
       paymentInstructions: updated.paymentInstructions,
       ownerDiscordId: updated.ownerDiscordId,
+      ltcAddress: updated.ltcAddress,
+      btcAddress: updated.btcAddress,
+      ethAddress: updated.ethAddress,
+      solAddress: updated.solAddress,
+      stripePublishableKey: updated.stripePublishableKey,
+      stripeCurrency: updated.stripeCurrency,
+      stripeSecretConfigured: updated.stripeSecretConfigured,
+      stripeSecretHint: updated.stripeSecretHint,
+      stripeWebhookConfigured: updated.stripeWebhookConfigured,
+      stripeWebhookHint: updated.stripeWebhookHint,
       guildId: updated.guildId,
       staffRoleId: updated.staffRoleId,
       verifiedRoleId: updated.verifiedRoleId,
@@ -2562,10 +3175,15 @@ app.post('/api/admin/backups', requireAdmin(), requireSuperAdmin, async (req: Au
 
     await db.backup(sqlitePath);
 
-    // Sanitized JSON snapshot (excludes password hashes, session tokens, and raw bot/signing secrets)
+    // Sanitized JSON snapshot (excludes password hashes, session tokens, and raw bot/Stripe/signing secrets)
     const safeSettings = (
       db.prepare('SELECT key, value FROM shop_settings').all() as Array<{ key: string; value: string }>
-    ).filter((r) => !['discord_token', 'session_secret'].includes(r.key));
+    ).filter(
+      (r) =>
+        !['discord_token', 'session_secret', 'stripe_secret_key', 'stripe_webhook_secret'].includes(
+          r.key
+        )
+    );
 
     const snapshot = {
       exportedAt: nowIso(),
@@ -2647,6 +3265,209 @@ app.delete('/api/admin/backups/:filename', requireAdmin(), requireSuperAdmin, (r
     getClientIp(req)
   );
   res.json({ ok: true, backups: listBackupFiles() });
+});
+
+app.post('/api/admin/backups/restore', requireAdmin(), requireSuperAdmin, (req: AuthedRequest, res) => {
+  const snapshot = req.body?.snapshot as Record<string, unknown> | undefined;
+  if (!snapshot || typeof snapshot !== 'object' || !Array.isArray(snapshot.products)) {
+    res.status(400).json({ error: 'Invalid JSON backup snapshot payload (expected products array).' });
+    return;
+  }
+
+  try {
+    const existingHashes = new Map<number, string>();
+    const existingUsers = db.prepare('SELECT id, password_hash FROM web_users').all() as Array<{
+      id: number;
+      password_hash: string;
+    }>;
+    for (const u of existingUsers) {
+      existingHashes.set(u.id, u.password_hash);
+    }
+
+    const tx = db.transaction(() => {
+      db.pragma('foreign_keys = OFF');
+      db.exec(`
+        DELETE FROM order_items;
+        DELETE FROM stock;
+        DELETE FROM orders;
+        DELETE FROM enquiries;
+        DELETE FROM discounts;
+        DELETE FROM carts;
+        DELETE FROM cart_discounts;
+        DELETE FROM products;
+        DELETE FROM web_users;
+      `);
+
+      const insProd = db.prepare(
+        `INSERT INTO products (id, guild_id, name, description, price, image_url, category, delivery_type, manual_stock, active, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const p of snapshot.products as Array<Record<string, unknown>>) {
+        insProd.run(
+          Number(p.id),
+          String(p.guild_id || GUILD_ID),
+          String(p.name || 'Product'),
+          String(p.description || ''),
+          Number(p.price || 0),
+          String(p.image_url || ''),
+          String(p.category || 'Aged Accounts'),
+          p.delivery_type === 'manual' ? 'manual' : 'automatic',
+          Number(p.manual_stock || 0),
+          p.active === 0 ? 0 : 1,
+          String(p.created_at || nowIso())
+        );
+      }
+
+      if (Array.isArray(snapshot.stock)) {
+        const insStock = db.prepare(
+          'INSERT INTO stock (id, product_id, item, order_id, created_at) VALUES (?, ?, ?, ?, ?)'
+        );
+        for (const s of snapshot.stock as Array<Record<string, unknown>>) {
+          insStock.run(
+            Number(s.id),
+            Number(s.product_id),
+            String(s.item || ''),
+            s.order_id === null || s.order_id === undefined ? null : Number(s.order_id),
+            String(s.created_at || nowIso())
+          );
+        }
+      }
+
+      if (Array.isArray(snapshot.discounts)) {
+        const insDisc = db.prepare(
+          'INSERT INTO discounts (code, percent, max_uses, uses, expires_at, active) VALUES (?, ?, ?, ?, ?, ?)'
+        );
+        for (const d of snapshot.discounts as Array<Record<string, unknown>>) {
+          insDisc.run(
+            String(d.code || '').toUpperCase(),
+            Number(d.percent || 0),
+            Number(d.max_uses || 0),
+            Number(d.uses || 0),
+            String(d.expires_at || ''),
+            d.active === 0 ? 0 : 1
+          );
+        }
+      }
+
+      if (Array.isArray(snapshot.web_users)) {
+        const insUser = db.prepare(
+          'INSERT INTO web_users (id, discord_user_id, username, password_hash, verified, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        );
+        for (const u of snapshot.web_users as Array<Record<string, unknown>>) {
+          const uid = Number(u.id);
+          const ph = existingHashes.get(uid) || hashPassword(crypto.randomBytes(24).toString('hex'));
+          insUser.run(
+            uid,
+            u.discord_user_id ? String(u.discord_user_id) : null,
+            String(u.username || `user_${uid}`),
+            ph,
+            u.verified === 0 ? 0 : 1,
+            String(u.created_at || nowIso()),
+            String(u.last_login_at || '')
+          );
+        }
+      }
+
+      if (Array.isArray(snapshot.orders)) {
+        const insOrd = db.prepare(
+          `INSERT INTO orders (id, guild_id, user_id, web_user_id, customer_username, order_type, total, discount_code, discount_amount, status, payment_reference, payment_method, channel_id, notes, stripe_session_id, created_at, updated_at, receipt_posted)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        );
+        for (const o of snapshot.orders as Array<Record<string, unknown>>) {
+          insOrd.run(
+            Number(o.id),
+            String(o.guild_id || GUILD_ID),
+            Number(o.user_id || 0),
+            o.web_user_id === null || o.web_user_id === undefined ? null : Number(o.web_user_id),
+            String(o.customer_username || ''),
+            String(o.order_type || 'auto_buy'),
+            Number(o.total || 0),
+            String(o.discount_code || ''),
+            Number(o.discount_amount || 0),
+            String(o.status || 'awaiting_payment'),
+            String(o.payment_reference || ''),
+            String(o.payment_method || 'manual'),
+            String(o.channel_id || ''),
+            String(o.notes || ''),
+            String(o.stripe_session_id || ''),
+            String(o.created_at || nowIso()),
+            String(o.updated_at || nowIso()),
+            Number(o.receipt_posted ?? 1)
+          );
+        }
+      }
+
+      if (Array.isArray(snapshot.order_items)) {
+        const insOi = db.prepare(
+          'INSERT INTO order_items (id, order_id, product_id, product_name, quantity, unit_price) VALUES (?, ?, ?, ?, ?, ?)'
+        );
+        for (const oi of snapshot.order_items as Array<Record<string, unknown>>) {
+          insOi.run(
+            Number(oi.id),
+            Number(oi.order_id),
+            Number(oi.product_id),
+            String(oi.product_name || ''),
+            Number(oi.quantity || 1),
+            Number(oi.unit_price || 0)
+          );
+        }
+      }
+
+      if (Array.isArray(snapshot.enquiries)) {
+        const insEnq = db.prepare(
+          `INSERT INTO enquiries (id, web_user_id, discord_user_id, customer_username, query_product, target_price, notes, matched_product_id, status, staff_offer, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        );
+        for (const e of snapshot.enquiries as Array<Record<string, unknown>>) {
+          insEnq.run(
+            Number(e.id),
+            e.web_user_id === null || e.web_user_id === undefined ? null : Number(e.web_user_id),
+            String(e.discord_user_id || ''),
+            String(e.customer_username || ''),
+            String(e.query_product || ''),
+            Number(e.target_price || 0),
+            String(e.notes || ''),
+            e.matched_product_id === null || e.matched_product_id === undefined ? null : Number(e.matched_product_id),
+            String(e.status || 'pending'),
+            String(e.staff_offer || ''),
+            String(e.created_at || nowIso()),
+            String(e.updated_at || nowIso())
+          );
+        }
+      }
+
+      if (Array.isArray(snapshot.shop_settings)) {
+        const insSet = db.prepare(
+          'INSERT INTO shop_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+        );
+        for (const st of snapshot.shop_settings as Array<Record<string, unknown>>) {
+          const k = String(st.key || '');
+          if (
+            k &&
+            !['discord_token', 'session_secret', 'stripe_secret_key', 'stripe_webhook_secret'].includes(k)
+          ) {
+            insSet.run(k, String(st.value ?? ''));
+          }
+        }
+      }
+
+      db.pragma('foreign_keys = ON');
+    });
+
+    tx();
+
+    logSecurityEvent(
+      req.admin!.username,
+      'admin',
+      'BACKUP_RESTORED',
+      `Restored JSON backup (${snapshot.products.length} product(s))`,
+      getClientIp(req)
+    );
+    res.json({ ok: true, restoredProducts: snapshot.products.length });
+  } catch (err) {
+    db.pragma('foreign_keys = ON');
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to restore JSON backup.' });
+  }
 });
 
 // --------------------------- VITE / STATIC SERVING ---------------------------

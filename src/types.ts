@@ -6,6 +6,16 @@ export type AdminPermission =
   | 'manage_admins'
   | 'manage_users';
 
+export type CryptoCurrency = 'LTC' | 'BTC' | 'ETH' | 'SOL';
+export type CheckoutPaymentMethod = CryptoCurrency | 'STRIPE';
+
+export interface CryptoAddresses {
+  LTC: string;
+  BTC: string;
+  ETH: string;
+  SOL: string;
+}
+
 export interface ShopInfo {
   shopName: string;
   logoUrl?: string;
@@ -13,6 +23,10 @@ export interface ShopInfo {
   paymentInstructions: string;
   ownerDiscordId?: string;
   discordConnected: boolean;
+  cryptoAddresses?: CryptoAddresses;
+  stripeEnabled?: boolean;
+  stripePublishableKey?: string;
+  stripeCurrency?: string;
 }
 
 export interface Product {
@@ -73,7 +87,9 @@ export interface OrderRecord {
   discount_code: string;
   discount_amount: number;
   status: string;
+  payment_method?: string;
   payment_reference: string;
+  stripe_session_id?: string;
   channel_id: string;
   notes: string;
   has_manual_delivery?: boolean;
@@ -96,6 +112,7 @@ export interface BillData {
   discount_code: string;
   discount_amount: number;
   status: string;
+  payment_method?: string;
   payment_reference: string;
   notes: string;
   created_at: string;
@@ -182,6 +199,16 @@ export interface EnvConfigState {
   currency: string;
   paymentInstructions: string;
   ownerDiscordId: string;
+  ltcAddress: string;
+  btcAddress: string;
+  ethAddress: string;
+  solAddress: string;
+  stripePublishableKey: string;
+  stripeCurrency: string;
+  stripeSecretConfigured: boolean;
+  stripeSecretHint: string;
+  stripeWebhookConfigured: boolean;
+  stripeWebhookHint: string;
   guildId: string;
   staffRoleId: string;
   verifiedRoleId: string;
@@ -202,4 +229,3 @@ export interface BackupFileRecord {
   sizeBytes: number;
   createdAt: string;
 }
-

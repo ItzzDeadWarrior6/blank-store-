@@ -4,6 +4,48 @@
   const HERO_IMAGE = '/src/assets/images/store_hero_vault_1796314950551.jpg';
   const DEFAULT_PRODUCT_IMG = '/src/assets/images/product_digital_key_1796314950779.jpg';
 
+  const CRYPTO_OPTIONS = [
+    { code: 'LTC', name: 'Litecoin', network: 'LTC Network', color: '#345D9D' },
+    { code: 'BTC', name: 'Bitcoin', network: 'Bitcoin Network', color: '#F7931A' },
+    { code: 'ETH', name: 'Ethereum', network: 'ERC-20 / ETH', color: '#627EEA' },
+    { code: 'SOL', name: 'Solana', network: 'Solana SPL', color: '#14F195' },
+  ];
+
+  function isCryptoCode(method) {
+    const raw = String(method || '').trim().toUpperCase();
+    return raw === 'LTC' || raw === 'BTC' || raw === 'ETH' || raw === 'SOL';
+  }
+
+  function formatPaymentMethodLabel(method) {
+    const raw = String(method || '').trim().toUpperCase();
+    if (!raw || raw === 'UNSPECIFIED') return 'Not Selected';
+    if (raw === 'MANUAL_TICKET') return 'Manual Ticket';
+    if (raw === 'STRIPE') return 'Stripe Card (STRIPE)';
+    const hit = CRYPTO_OPTIONS.find((c) => c.code === raw);
+    return hit ? `${hit.name} (${hit.code})` : raw;
+  }
+
+  function cryptoSvgHtml(code, size = 20) {
+    const norm = String(code || '').trim().toUpperCase();
+    const wh = `width="${size}" height="${size}" style="flex-shrink:0; display:inline-block; vertical-align:middle;"`;
+    if (norm === 'STRIPE') {
+      return `<svg viewBox="0 0 32 32" ${wh} aria-hidden="true"><rect x="2" y="2" width="28" height="28" rx="6" fill="#635BFF"/><rect x="6" y="10" width="20" height="12" rx="2" fill="#FFFFFF" fill-opacity="0.95"/><rect x="6" y="13" width="20" height="3" fill="#312E81"/><rect x="8.5" y="18" width="6" height="2" rx="0.5" fill="#635BFF"/></svg>`;
+    }
+    if (norm === 'BTC') {
+      return `<svg viewBox="0 0 32 32" ${wh} aria-hidden="true"><circle cx="16" cy="16" r="15" fill="#F7931A"/><path d="M20.6 14.3c.4-1.9-1.1-3-3.1-3.6l.6-2.5-1.5-.4-.6 2.4c-.4-.1-.8-.2-1.2-.3l.6-2.4-1.5-.4-.6 2.5c-.3-.1-.7-.2-1-.2l-2.1-.5-.4 1.6s1.1.3 1.1.3c.6.2.7.6.7.9l-.7 2.8c.1 0 .1 0 .2.1h-.2l-1 4c-.1.2-.3.5-.7.4 0 0-1.1-.3-1.1-.3l-.8 1.8 2 .5c.4.1.7.2 1.1.3l-.6 2.5 1.5.4.6-2.5c.4.1.8.2 1.2.3l-.6 2.5 1.5.4.6-2.5c2.6.5 4.5.3 5.3-2 .7-1.9 0-3-.9-3.7.8-.2 1.4-.8 1.5-1.9zm-2.7 3.8c-.5 1.9-3.7.9-4.7.6l.8-3.4c1 .3 4.4.8 3.9 2.8zm.5-3.8c-.4 1.7-3.1.9-4 .6l.8-3.1c.9.2 3.7.7 3.2 2.5z" fill="#FFFFFF"/></svg>`;
+    }
+    if (norm === 'LTC') {
+      return `<svg viewBox="0 0 32 32" ${wh} aria-hidden="true"><circle cx="16" cy="16" r="15" fill="#345D9D"/><path d="M14.3 18.8l-.8 2.9h8.2l-.7 2.8H9.5l1.4-5.2-1.9.7.5-2 1.9-.7 2.1-8.1h3.5l-1.7 6.7 2.7-1-.5 2-3.2 1.9z" fill="#FFFFFF"/></svg>`;
+    }
+    if (norm === 'ETH') {
+      return `<svg viewBox="0 0 32 32" ${wh} aria-hidden="true"><circle cx="16" cy="16" r="15" fill="#627EEA"/><polygon points="16,5.5 15.8,6 15.8,19.4 16,19.6 22.3,15.9" fill="#FFFFFF" fill-opacity="0.85"/><polygon points="16,5.5 9.7,15.9 16,19.6 16,13.1" fill="#FFFFFF"/><polygon points="16,20.8 15.9,21 15.9,25.7 16,26.1 22.3,17.2" fill="#FFFFFF" fill-opacity="0.85"/><polygon points="16,26.1 16,20.8 9.7,17.2" fill="#FFFFFF"/></svg>`;
+    }
+    if (norm === 'SOL') {
+      return `<svg viewBox="0 0 32 32" ${wh} aria-hidden="true"><circle cx="16" cy="16" r="15" fill="#18181B" stroke="#14F195" stroke-width="1.5"/><path d="M9.6 20.5c.2-.2.4-.3.7-.3h12.6c.4 0 .6.5.3.8l-2 2c-.2.2-.4.3-.7.3H7.9c-.4 0-.6-.5-.3-.8l2-2zm0-11.2c.2-.2.4-.3.7-.3h12.6c.4 0 .6.5.3.8l-2 2c-.2.2-.4.3-.7.3H7.9c-.4 0-.6-.5-.3-.8l2-2zm11.2 5.6c-.2-.2-.4-.3-.7-.3H7.5c-.4 0-.6.5-.3.8l2 2c.2.2.4.3.7.3h12.6c.4 0 .6-.5.3-.8l-2-2z" fill="#14F195"/></svg>`;
+    }
+    return `<svg viewBox="0 0 32 32" ${wh} aria-hidden="true"><rect x="2" y="2" width="28" height="28" rx="4" fill="#27272A"/><path d="M9 12h14v2H9zm0 6h10v2H9z" fill="#FAFAFA"/></svg>`;
+  }
+
   const PERMISSION_LABELS = {
     manage_products: 'Add / Edit / Remove / Mass Import Products',
     manage_stock: 'Add / Remove / Clear Stock',
@@ -13,14 +55,37 @@
     manage_admins: 'Add & Manage Sub-Admins',
   };
 
+  function parseInitialStripeReturn() {
+    const params = new URLSearchParams(window.location.search);
+    const oid = Number(params.get('order_id') || '0');
+    let parsed = null;
+    if (params.get('stripe_success') === '1' && oid > 0) {
+      parsed = {
+        type: 'success',
+        orderId: oid,
+        sessionId: String(params.get('session_id') || '').trim(),
+      };
+    } else if (params.get('stripe_cancel') === '1' && oid > 0) {
+      parsed = { type: 'cancel', orderId: oid };
+    }
+    if (params.has('stripe_success') || params.has('stripe_cancel')) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+    return parsed;
+  }
+
   const state = {
     shopInfo: {
       shopName: 'BLANK STORE',
       logoUrl: '',
       currency: '$',
-      paymentInstructions: 'Contact staff for payment instructions, then submit your payment reference.',
+      paymentInstructions: 'Select LTC, BTC, ETH, SOL, or Stripe Card at checkout.',
       ownerDiscordId: '',
       discordConnected: false,
+      cryptoAddresses: { LTC: '', BTC: '', ETH: '', SOL: '' },
+      stripeEnabled: false,
+      stripePublishableKey: '',
+      stripeCurrency: 'usd',
     },
     products: [],
     loadingProducts: true,
@@ -39,6 +104,8 @@
     cartItems: [],
     cartSubtotal: 0,
     cartMode: 'auto_buy',
+    cartSelectedCoin: null,
+    cartCopiedAddr: false,
     cartDiscountCode: '',
     cartAppliedDiscount: null,
     cartError: '',
@@ -53,10 +120,16 @@
     enqMsg: '',
     enqErr: '',
 
-    // Orders & Bills
+    // Orders & Bills + Stripe
     orders: [],
     activeBill: null,
     activeBillPng: '',
+    orderCoinChoices: {},
+    orderRefInputs: {},
+    orderStripeUrls: {},
+    stripeBusyOrderId: null,
+    pendingStripeReturn: parseInitialStripeReturn(),
+    copiedOrderId: null,
     ordersMsg: '',
     ordersErr: '',
 
@@ -77,6 +150,7 @@
     editingVoucherCode: null,
     newAdminPerms: ['manage_products', 'manage_stock', 'manage_orders'],
     rcpPreviewUrl: '',
+    restoringBackup: false,
     adminMsg: '',
     adminErr: '',
 
@@ -139,21 +213,21 @@
   async function renderReceiptPng(input) {
     const width = 760;
     const itemRows = Math.max(1, input.items.length);
-    const height = 470 + itemRows * 38 + (input.notes ? 44 : 0);
+    const height = 500 + itemRows * 38 + (input.notes ? 44 : 0);
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext('2d');
     if (!ctx) return '';
 
-    ctx.fillStyle = '#0B0D11';
+    ctx.fillStyle = '#09090B';
     ctx.fillRect(0, 0, width, height);
 
-    ctx.fillStyle = '#12151B';
-    ctx.strokeStyle = '#2A3140';
+    ctx.fillStyle = '#111114';
+    ctx.strokeStyle = '#27272A';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.roundRect(24, 24, width - 48, height - 48, 14);
+    ctx.roundRect(24, 24, width - 48, height - 48, 6);
     ctx.fill();
     ctx.stroke();
 
@@ -162,28 +236,28 @@
     if (logoImg) {
       ctx.save();
       ctx.beginPath();
-      ctx.roundRect(48, 44, 44, 44, 8);
+      ctx.roundRect(48, 44, 44, 44, 4);
       ctx.clip();
       ctx.drawImage(logoImg, 48, 44, 44, 44);
       ctx.restore();
       titleX = 104;
     }
 
-    ctx.fillStyle = '#F1F3F6';
-    ctx.font = '700 24px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.fillStyle = '#FAFAFA';
+    ctx.font = '700 24px "Archivo", system-ui, sans-serif';
     ctx.fillText(input.shopName, titleX, 70);
 
-    ctx.fillStyle = '#60A5FA';
+    ctx.fillStyle = '#F59E0B';
     ctx.font = '600 18px "JetBrains Mono", monospace';
     ctx.textAlign = 'right';
     ctx.fillText(input.invoiceNumber, width - 48, 70);
     ctx.textAlign = 'left';
 
-    ctx.fillStyle = '#94A3B8';
-    ctx.font = '400 13px "DM Sans", system-ui, sans-serif';
+    ctx.fillStyle = '#A1A1AA';
+    ctx.font = '400 13px "Manrope", system-ui, sans-serif';
     ctx.fillText(`Store Invoice · ${String(input.createdAt || '').slice(0, 10)}`, 48, 104);
 
-    ctx.strokeStyle = '#242A37';
+    ctx.strokeStyle = '#27272A';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(48, 122);
@@ -194,25 +268,36 @@
       ? input.paidMark === 'PAID'
       : ['completed', 'paid'].includes(String(input.status || '').toLowerCase());
 
-    ctx.fillStyle = '#F1F3F6';
-    ctx.font = '500 14px "DM Sans", system-ui, sans-serif';
+    const payMethodText = formatPaymentMethodLabel(input.paymentMethod);
+
+    ctx.fillStyle = '#FAFAFA';
+    ctx.font = '600 14px "Manrope", system-ui, sans-serif';
     ctx.fillText(`Customer: ${input.customer}`, 48, 150);
-    ctx.fillStyle = '#94A3B8';
+
+    ctx.fillStyle = '#A1A1AA';
+    ctx.font = '500 13px "Manrope", system-ui, sans-serif';
     ctx.fillText(`Order Mode: ${input.orderType}`, 48, 176);
 
+    ctx.fillStyle = '#F59E0B';
+    ctx.font = '600 13px "JetBrains Mono", monospace';
+    ctx.fillText(`Payment Method: ${payMethodText}`, 48, 202);
+
     ctx.fillStyle = isPaid ? '#34D399' : '#FBBF24';
+    ctx.font = '600 14px "Manrope", system-ui, sans-serif';
     ctx.fillText(`Status: ${String(input.status || '').toUpperCase()}`, 420, 150);
-    ctx.fillStyle = '#94A3B8';
-    ctx.fillText(`Ref: ${input.paymentRef || 'Pending'}`, 420, 176);
+
+    ctx.fillStyle = '#A1A1AA';
+    ctx.font = '400 13px "JetBrains Mono", monospace';
+    ctx.fillText(`Ref: ${String(input.paymentRef || 'Pending').slice(0, 26)}`, 420, 176);
 
     ctx.beginPath();
-    ctx.moveTo(48, 198);
-    ctx.lineTo(width - 48, 198);
+    ctx.moveTo(48, 222);
+    ctx.lineTo(width - 48, 222);
     ctx.stroke();
 
-    let y = 224;
-    ctx.fillStyle = '#94A3B8';
-    ctx.font = '600 12px "DM Sans", system-ui, sans-serif';
+    let y = 248;
+    ctx.fillStyle = '#A1A1AA';
+    ctx.font = '600 12px "Manrope", system-ui, sans-serif';
     ctx.fillText('ITEM', 48, y);
     ctx.fillText('QTY', 470, y);
     ctx.textAlign = 'right';
@@ -224,16 +309,16 @@
     for (const it of input.items) {
       const lineTotal = Number(it.quantity) * Number(it.unit_price);
       subtotal += lineTotal;
-      ctx.fillStyle = '#F1F3F6';
-      ctx.font = '500 14px "DM Sans", system-ui, sans-serif';
+      ctx.fillStyle = '#FAFAFA';
+      ctx.font = '500 14px "Manrope", system-ui, sans-serif';
       ctx.fillText(String(it.product_name || '').slice(0, 44), 48, y);
 
-      ctx.fillStyle = '#CBD5E1';
+      ctx.fillStyle = '#D4D4D8';
       ctx.font = '500 14px "JetBrains Mono", monospace';
       ctx.fillText(String(it.quantity), 474, y);
 
       ctx.textAlign = 'right';
-      ctx.fillStyle = '#F1F3F6';
+      ctx.fillStyle = '#FAFAFA';
       ctx.fillText(`${input.currency}${lineTotal.toFixed(2)}`, width - 48, y);
       ctx.textAlign = 'left';
       y += 34;
@@ -246,11 +331,11 @@
     ctx.stroke();
     y += 28;
 
-    ctx.fillStyle = '#94A3B8';
-    ctx.font = '500 14px "DM Sans", system-ui, sans-serif';
+    ctx.fillStyle = '#A1A1AA';
+    ctx.font = '500 14px "Manrope", system-ui, sans-serif';
     ctx.fillText('Subtotal', 420, y);
     ctx.textAlign = 'right';
-    ctx.fillStyle = '#F1F3F6';
+    ctx.fillStyle = '#FAFAFA';
     ctx.font = '500 14px "JetBrains Mono", monospace';
     ctx.fillText(`${input.currency}${subtotal.toFixed(2)}`, width - 48, y);
     ctx.textAlign = 'left';
@@ -258,7 +343,7 @@
 
     if (input.discountAmount && input.discountAmount > 0) {
       ctx.fillStyle = '#34D399';
-      ctx.font = '500 14px "DM Sans", system-ui, sans-serif';
+      ctx.font = '500 14px "Manrope", system-ui, sans-serif';
       ctx.fillText(input.discountCode ? `Discount (${input.discountCode})` : 'Discount', 420, y);
       ctx.textAlign = 'right';
       ctx.font = '500 14px "JetBrains Mono", monospace';
@@ -267,23 +352,23 @@
       y += 26;
     }
 
-    ctx.fillStyle = '#F1F3F6';
-    ctx.font = '700 18px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.fillStyle = '#FAFAFA';
+    ctx.font = '700 18px "Archivo", system-ui, sans-serif';
     ctx.fillText('Total', 420, y + 6);
     ctx.textAlign = 'right';
-    ctx.fillStyle = '#60A5FA';
+    ctx.fillStyle = '#F59E0B';
     ctx.font = '700 18px "JetBrains Mono", monospace';
     ctx.fillText(`${input.currency}${Number(input.total).toFixed(2)}`, width - 48, y + 6);
     ctx.textAlign = 'left';
 
     if (input.notes) {
-      ctx.fillStyle = '#94A3B8';
-      ctx.font = '400 13px "DM Sans", system-ui, sans-serif';
+      ctx.fillStyle = '#A1A1AA';
+      ctx.font = '400 13px "Manrope", system-ui, sans-serif';
       ctx.fillText(`Notes: ${String(input.notes).slice(0, 76)}`, 48, y + 44);
     }
 
-    ctx.fillStyle = '#64748B';
-    ctx.font = '400 12px "DM Sans", system-ui, sans-serif';
+    ctx.fillStyle = '#71717A';
+    ctx.font = '400 12px "Manrope", system-ui, sans-serif';
     ctx.fillText(`${input.shopName} · Official Invoice`, 48, height - 48);
 
     const stampLabel = isPaid ? 'PAID' : 'UNPAID';
@@ -291,7 +376,7 @@
     const stampColor = isPaid ? '#10B981' : '#EF4444';
     const stampFill = isPaid ? 'rgba(16, 185, 129, 0.10)' : 'rgba(239, 68, 68, 0.10)';
     const stampX = 152;
-    const stampY = Math.max(295, height - 132);
+    const stampY = Math.max(320, height - 132);
 
     ctx.save();
     ctx.translate(stampX, stampY);
@@ -301,16 +386,16 @@
     ctx.strokeStyle = stampColor;
     ctx.lineWidth = 4;
     ctx.beginPath();
-    ctx.roundRect(-96, -38, 192, 76, 10);
+    ctx.roundRect(-96, -38, 192, 76, 4);
     ctx.fill();
     ctx.stroke();
     ctx.lineWidth = 1.2;
     ctx.beginPath();
-    ctx.roundRect(-90, -32, 180, 64, 7);
+    ctx.roundRect(-90, -32, 180, 64, 2);
     ctx.stroke();
     ctx.fillStyle = stampColor;
     ctx.textAlign = 'center';
-    ctx.font = '800 28px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.font = '800 28px "Archivo", system-ui, sans-serif';
     ctx.fillText(stampLabel, 0, 2);
     ctx.font = '700 10px "JetBrains Mono", monospace';
     ctx.fillText(stampSub, 0, 22);
@@ -371,6 +456,13 @@
     try {
       const res = await api('/api/customer/orders', { token: state.session.token });
       state.orders = res.orders || [];
+      for (const ord of state.orders) {
+        const pm = String(ord.payment_method || '').trim().toUpperCase();
+        if (!state.orderCoinChoices[ord.id]) {
+          if (pm === 'STRIPE') state.orderCoinChoices[ord.id] = 'STRIPE';
+          else if (isCryptoCode(pm)) state.orderCoinChoices[ord.id] = pm;
+        }
+      }
       const targetId = orderIdToOpen || (state.activeBill ? state.activeBill.id : (state.orders[0] && state.orders[0].id));
       if (targetId) {
         const bres = await api(`/api/customer/orders/${targetId}/bill`, { token: state.session.token });
@@ -383,6 +475,7 @@
           customer: bres.bill.customer_username,
           orderType: bres.bill.order_type,
           status: bres.bill.status,
+          paymentMethod: bres.bill.payment_method,
           paymentRef: bres.bill.payment_reference,
           createdAt: bres.bill.created_at,
           items: bres.bill.items,
@@ -397,6 +490,41 @@
       }
     } catch (_) {}
     renderMain();
+  }
+
+  async function processPendingStripeReturn() {
+    const pending = state.pendingStripeReturn;
+    if (!pending) return;
+    if (!state.session || state.session.role !== 'customer') {
+      navigate('login', 'customer');
+      showToast(
+        pending.type === 'success'
+          ? `Sign in to finalize your Stripe payment for Order #${pending.orderId}.`
+          : `Sign in to view your unpaid Order #${pending.orderId}.`
+      );
+      return;
+    }
+    state.pendingStripeReturn = null;
+    if (pending.type === 'cancel') {
+      navigate('orders');
+      showToast(`Stripe checkout cancelled for Order #${pending.orderId}.`);
+      return;
+    }
+    try {
+      await api(`/api/customer/orders/${pending.orderId}/verify-stripe`, {
+        method: 'POST',
+        token: state.session.token,
+        body: { sessionId: pending.sessionId },
+      });
+      await loadCart();
+      await loadShopData();
+      navigate('orders');
+      await loadOrdersAndBill(pending.orderId);
+      showToast(`Stripe payment verified for Order #${pending.orderId}!`);
+    } catch (err) {
+      navigate('orders');
+      showToast(err.message || 'Unable to verify Stripe payment automatically.');
+    }
   }
 
   async function loadEnquiryMatches() {
@@ -561,13 +689,12 @@
     const mount = document.getElementById('navbar-mount');
     if (!mount) return;
     const totalCart = state.cartItems.reduce((s, i) => s + Number(i.quantity || 0), 0);
-    const isCust = state.session?.role === 'customer';
     const isAdmin = state.session?.role === 'admin';
 
     mount.innerHTML = `
       <div class="nav-inner">
         <button type="button" class="brand-btn" data-nav="store">
-          ${state.shopInfo.logoUrl ? `<img class="brand-logo" src="${esc(state.shopInfo.logoUrl)}" alt="${esc(state.shopInfo.shopName)}" referrerpolicy="no-referrer" />` : ''}
+          ${state.shopInfo.logoUrl ? `<img class="brand-logo" src="${esc(state.shopInfo.logoUrl)}" alt="${esc(state.shopInfo.shopName)}" referrerpolicy="no-referrer" onerror="this.style.display='none'" />` : ''}
           <span class="brand-name">${esc(state.shopInfo.shopName)}</span>
         </button>
 
@@ -642,7 +769,7 @@
               <article class="product-card" data-pid="${p.id}">
                 <div>
                   <div class="product-img-wrap">
-                    <img src="${esc(imgSrc)}" alt="${esc(p.name)}" referrerpolicy="no-referrer" />
+                    <img src="${esc(imgSrc)}" alt="${esc(p.name)}" referrerpolicy="no-referrer" onerror="this.onerror=null;this.src='${DEFAULT_PRODUCT_IMG}'" />
                   </div>
                   <div class="product-body">
                     <div class="product-meta">
@@ -686,28 +813,28 @@
         <section class="hero-box">
           <div class="hero-body">
             <div>
-              <p class="hero-eyebrow">${esc(state.shopInfo.shopName)}</p>
-              <h1 class="hero-title">Accounts, Boosts &amp; Digital Goods.</h1>
+              <p class="hero-eyebrow">${esc(state.shopInfo.shopName)} · Crypto Vault</p>
+              <h1 class="hero-title">Digital Goods, Aged Accounts &amp; Instant Delivery.</h1>
               <p class="hero-sub">
-                Buy listed items with instant delivery, open a ticket for manual orders, or send a price request directly to our Discord team.
+                Pay securely with Litecoin, Bitcoin, Ethereum, or Solana for verified instant stock, or open a dedicated Discord ticket for manual fulfillment.
               </p>
             </div>
             <div class="stack-lg">
               <div class="hero-actions">
-                <a href="#catalog-grid" class="btn btn-primary">Shop Products</a>
+                <a href="#catalog-grid" class="btn btn-primary">Shop Catalog</a>
                 <button type="button" class="btn btn-secondary" data-nav="enquiry">Request an Item</button>
               </div>
               <div class="hero-meta">
                 <span class="mono">${state.products.length} items listed</span>
                 <span>·</span>
-                <span>Instant &amp; manual delivery</span>
+                <span>LTC · BTC · ETH · SOL</span>
                 <span>·</span>
-                <span>PNG invoices included</span>
+                <span>Signed PNG invoices</span>
               </div>
             </div>
           </div>
           <div class="hero-media">
-            <img src="${esc(HERO_IMAGE)}" alt="${esc(state.shopInfo.shopName)}" referrerpolicy="no-referrer" />
+            <img src="${esc(HERO_IMAGE)}" alt="${esc(state.shopInfo.shopName)}" referrerpolicy="no-referrer" onerror="this.style.display='none'" />
           </div>
         </section>
 
@@ -844,7 +971,7 @@
         <div class="container" style="max-width:560px; text-align:center; padding-top:4rem;">
           <h1 style="font-size:1.65rem; font-weight:700; color:#fff;">My Orders &amp; Invoices</h1>
           <p class="text-sm text-muted" style="margin-top:0.6rem;">
-            Sign in with your Discord account to check your order history, submit payment references, and download PNG invoices.
+            Sign in with your Discord account to check your order history, select crypto payment, submit transaction IDs, and download PNG invoices.
           </p>
           <button type="button" class="btn btn-primary" style="margin-top:1.5rem;" data-nav="login">Sign In</button>
         </div>
@@ -853,6 +980,7 @@
 
     const bill = state.activeBill;
     const isPaid = bill && ['completed', 'paid'].includes(String(bill.status || '').toLowerCase());
+    const cryptoAddresses = state.shopInfo.cryptoAddresses || {};
 
     return `
       <div class="container stack-lg">
@@ -873,20 +1001,39 @@
                 ? `<p class="card-pad text-sm text-muted">No orders placed yet. Add items from the shop to get started.</p>`
                 : `<div class="list-divide">
                     ${state.orders
-                      .map(
-                        (o) => `
+                      .map((o) => {
+                        const pmUpper = String(o.payment_method || '').trim().toUpperCase();
+                        const chosenCoin =
+                          state.orderCoinChoices[o.id] ||
+                          (pmUpper === 'STRIPE'
+                            ? 'STRIPE'
+                            : isCryptoCode(pmUpper)
+                              ? pmUpper
+                              : '');
+                        const chosenCrypto = isCryptoCode(chosenCoin) ? chosenCoin : '';
+                        const chosenAddr = chosenCrypto ? String(cryptoAddresses[chosenCrypto] || '').trim() : '';
+                        const isStripeChosen = chosenCoin === 'STRIPE';
+                        const activeStripeUrl = String(state.orderStripeUrls[o.id] || '').trim();
+                        const busyStripe = state.stripeBusyOrderId === o.id;
+                        const stripeEnabled = Boolean(state.shopInfo.stripeEnabled);
+                        const isOpenOrder = ['awaiting_payment', 'ticket_open'].includes(o.status);
+                        return `
                         <div class="card-pad stack-sm">
                           <div class="row-between">
                             <div>
                               <p class="mono text-sm" style="font-weight:600; color:#fff;">
                                 Order #${o.id} · ${o.order_type === 'manual_ticket' ? 'Manual Ticket' : 'Auto-Buy'}
                               </p>
-                              <p class="text-xs text-muted" style="margin-top:0.2rem;">
-                                ${esc(String(o.created_at).slice(0, 10))} · Status: <span style="color:#e2e8f0;">${esc(o.status)}</span>
-                              </p>
+                              <div class="row-gap text-xs text-muted" style="margin-top:0.25rem;">
+                                <span>${esc(String(o.created_at).slice(0, 10))}</span>
+                                <span>·</span>
+                                <span>Status: <span style="color:#fafafa;">${esc(o.status)}</span></span>
+                                <span>·</span>
+                                <span class="pay-method-inline">${cryptoSvgHtml(o.payment_method, 14)}<span>${esc(formatPaymentMethodLabel(o.payment_method))}</span></span>
+                              </div>
                             </div>
                             <div class="row-gap">
-                              <span class="mono" style="font-size:1rem; font-weight:600; color:#fff;">${money(o.total)}</span>
+                              <span class="mono" style="font-size:1rem; font-weight:700; color:#fff;">${money(o.total)}</span>
                               <button type="button" class="btn btn-secondary btn-sm" data-open-bill="${o.id}">View Bill</button>
                             </div>
                           </div>
@@ -898,18 +1045,65 @@
                               .join('')}
                           </div>
                           ${
-                            ['awaiting_payment', 'ticket_open'].includes(o.status)
+                            isOpenOrder
                               ? `
-                            <form class="row-gap payref-form" data-oid="${o.id}" style="padding-top:0.35rem;">
-                              <input type="text" class="input" style="flex:1;" placeholder="Enter transaction ID / payment reference..." required />
-                              <button type="submit" class="btn btn-primary btn-sm">Submit Ref</button>
-                            </form>
+                            <div class="card card-pad stack-sm" style="background:var(--bg-page); padding:0.9rem;">
+                              <div class="row-between">
+                                <span class="text-xs" style="font-weight:600; color:#d4d4d8;">1. Select Payment Method</span>
+                                ${chosenCoin ? `<span class="mono text-xs" style="color:var(--amber);">${esc(formatPaymentMethodLabel(chosenCoin))}</span>` : ''}
+                              </div>
+                              <div class="crypto-grid" style="grid-template-columns:repeat(auto-fit, minmax(105px, 1fr));">
+                                ${CRYPTO_OPTIONS.map(
+                                  (c) => `
+                                  <button type="button" class="crypto-card crypto-card-sm ${chosenCoin === c.code ? 'selected' : ''}" data-order-coin="${o.id}" data-coin="${c.code}">
+                                    ${cryptoSvgHtml(c.code, 16)}
+                                    <span class="mono text-xs" style="font-weight:700;">${c.code}</span>
+                                  </button>
+                                `
+                                ).join('')}
+                                <button type="button" class="crypto-card crypto-card-sm ${isStripeChosen ? 'stripe-selected' : ''}" data-order-coin="${o.id}" data-coin="STRIPE">
+                                  ${cryptoSvgHtml('STRIPE', 16)}
+                                  <span class="mono text-xs" style="font-weight:700;">CARD</span>
+                                </button>
+                              </div>
+                              ${
+                                isStripeChosen
+                                  ? `<div class="stripe-box stack-xs">
+                                      <p class="text-xs" style="color:#c7d2fe; font-weight:600;">Pay ${money(o.total)} via Stripe Card Checkout</p>
+                                      ${!stripeEnabled ? `<p class="text-xs" style="color:#fca5a5;">Stripe secret key is not configured yet in .env or Main Admin → Bot &amp; Env Config.</p>` : ''}
+                                      <div class="row-gap">
+                                        <button type="button" class="btn btn-stripe btn-sm" ${!stripeEnabled || busyStripe ? 'disabled' : ''} data-stripe-link="${o.id}">
+                                          ${busyStripe ? 'Contacting Stripe...' : activeStripeUrl || o.stripe_session_id ? 'Create Fresh Stripe Link' : 'Pay with Stripe (Card)'}
+                                        </button>
+                                        ${activeStripeUrl ? `<a href="${esc(activeStripeUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" style="text-decoration:none;">Open Stripe Checkout</a>` : ''}
+                                        ${(activeStripeUrl || o.stripe_session_id) ? `<button type="button" class="btn btn-emerald btn-sm" ${!stripeEnabled || busyStripe ? 'disabled' : ''} data-stripe-verify="${o.id}">Verify Stripe Payment</button>` : ''}
+                                      </div>
+                                    </div>`
+                                  : `
+                                    ${
+                                      chosenCrypto
+                                        ? `<div class="wallet-box" style="padding:0.65rem 0.75rem;">
+                                            <div class="row-between">
+                                              <span class="text-xs" style="color:var(--amber); font-weight:600;">Send ${money(o.total)} in ${esc(chosenCrypto)} to:</span>
+                                              ${chosenAddr ? `<button type="button" class="btn btn-secondary btn-sm" data-copy-order-wallet="${o.id}" data-addr="${esc(chosenAddr)}">${state.copiedOrderId === o.id ? 'Copied' : 'Copy'}</button>` : ''}
+                                            </div>
+                                            <p class="wallet-addr" style="margin-top:0.3rem;">${chosenAddr ? esc(chosenAddr) : `No ${esc(chosenCrypto)} wallet configured in .env yet — ask staff in Discord.`}</p>
+                                          </div>`
+                                        : ''
+                                    }
+                                    <form class="row-gap payref-form" data-oid="${o.id}">
+                                      <input type="text" class="input mono" style="flex:1;" data-order-ref-input="${o.id}" value="${esc(state.orderRefInputs[o.id] || '')}" ${chosenCrypto ? '' : 'disabled'} placeholder="${chosenCrypto ? `2. Enter ${chosenCrypto} transaction ID / hash...` : 'Select a cryptocurrency above before entering TXID'}" required />
+                                      <button type="submit" class="btn btn-primary btn-sm" ${chosenCrypto ? '' : 'disabled'}>Submit Ref</button>
+                                    </form>
+                                  `
+                              }
+                            </div>
                           `
                               : ''
                           }
                         </div>
-                      `
-                      )
+                      `;
+                      })
                       .join('')}
                   </div>`
             }
@@ -923,7 +1117,7 @@
                 <div class="row-between" style="border-bottom:1px solid var(--border-subtle); padding-bottom:1rem;">
                   <div>
                     <div class="row-gap">
-                      <span class="mono text-xs" style="color:var(--accent-text);">${esc(bill.invoiceNumber)}</span>
+                      <span class="mono text-xs" style="color:var(--amber);">${esc(bill.invoiceNumber)}</span>
                       <span class="stamp-box ${isPaid ? 'stamp-paid' : 'stamp-unpaid'}">${isPaid ? 'PAID' : 'UNPAID'}</span>
                     </div>
                     <h2 style="font-size:1.2rem; font-weight:700; color:#fff; margin-top:0.35rem;">${esc(bill.shopName)} Receipt</h2>
@@ -953,6 +1147,11 @@
                     <span>Total Paid / Due</span>
                     <span class="mono">${money(bill.total)}</span>
                   </div>
+                  <div class="row-between text-xs text-muted" style="padding-top:0.2rem;">
+                    <span>Payment Method</span>
+                    <span class="pay-method-inline">${cryptoSvgHtml(bill.payment_method, 15)}<strong>${esc(formatPaymentMethodLabel(bill.payment_method))}</strong></span>
+                  </div>
+                  <div class="row-between text-xs text-muted"><span>Status</span><span>${esc(bill.status)}</span></div>
                   ${bill.payment_reference ? `<div class="row-between text-xs text-muted"><span>Payment Reference</span><span class="mono">${esc(bill.payment_reference)}</span></div>` : ''}
                 </div>
 
@@ -968,7 +1167,7 @@
                   <div style="border-top:1px solid var(--border-subtle); padding-top:0.85rem;">
                     <p class="text-xs" style="font-weight:600; color:var(--emerald); margin-bottom:0.5rem;">Delivered Digital Credentials</p>
                     <div class="stack-xs">
-                      ${bill.deliveredItems.map((c) => `<pre class="mono text-xs" style="background:var(--bg-page); border:1px solid var(--border-subtle); border-radius:7px; padding:0.6rem; overflow-x:auto; margin:0;">${esc(c)}</pre>`).join('')}
+                      ${bill.deliveredItems.map((c) => `<pre class="mono text-xs" style="background:var(--bg-page); border:1px solid var(--border-subtle); border-radius:4px; padding:0.6rem; overflow-x:auto; margin:0;">${esc(c)}</pre>`).join('')}
                     </div>
                   </div>
                 `
@@ -1004,7 +1203,7 @@
         <div class="grid-12">
           <div class="col-5 stack-lg">
             <div>
-              <p class="text-xs" style="font-weight:600; color:var(--accent-text);">Discord Members Only</p>
+              <p class="text-xs" style="font-weight:600; color:var(--amber);">Discord Members Only</p>
               <h1 style="font-size:1.85rem; font-weight:700; color:#fff; margin-top:0.4rem;">Member Sign In</h1>
               <p class="text-sm text-muted" style="margin-top:0.65rem; line-height:1.6;">
                 Accounts are created inside our Discord server first—no open web signups.
@@ -1322,7 +1521,8 @@
                     <div class="row-between">
                       <div>
                         <strong class="mono text-sm" style="color:#fff;">#${o.id} · ${esc(o.customer_username || 'Member')}</strong>
-                        <span class="text-xs text-muted"> · ${esc(o.order_type)} · ${esc(o.status)}</span>
+                        <span class="text-xs text-muted"> · ${esc(o.order_type)} · ${esc(o.status)} · </span>
+                        <span class="pay-method-inline">${cryptoSvgHtml(o.payment_method, 14)}<span>${esc(formatPaymentMethodLabel(o.payment_method))}</span></span>
                         ${o.payment_reference ? `<br/><span class="mono text-xs" style="color:var(--amber);">Ref: ${esc(o.payment_reference)}</span>` : ''}
                       </div>
                       <div class="row-gap">
@@ -1445,6 +1645,7 @@
     }
 
     if (t === 'branding') {
+      const ca = state.shopInfo.cryptoAddresses || {};
       return `
         <form id="branding-form" class="card card-pad stack-md">
           <h2 style="font-size:1rem; font-weight:600; color:#fff;">Shop Logo &amp; Public Settings</h2>
@@ -1461,6 +1662,12 @@
           </div>
           <div><label class="field-label">Owner Discord ID (shown on Manual Delivery receipts)</label><input id="b-owner" type="text" class="input mono" value="${esc(state.shopInfo.ownerDiscordId || '')}" /></div>
           <div><label class="field-label">Payment Instructions</label><textarea id="b-payinst" rows="2" class="textarea">${esc(state.shopInfo.paymentInstructions)}</textarea></div>
+          <div class="grid-2" style="border-top:1px solid var(--border-soft); padding-top:1rem;">
+            <div><label class="field-label">Litecoin (LTC) Address</label><input id="b-ltc" type="text" class="input mono" value="${esc(ca.LTC || '')}" placeholder="LTC wallet address (synced with .env)" /></div>
+            <div><label class="field-label">Bitcoin (BTC) Address</label><input id="b-btc" type="text" class="input mono" value="${esc(ca.BTC || '')}" placeholder="BTC wallet address (synced with .env)" /></div>
+            <div><label class="field-label">Ethereum (ETH) Address</label><input id="b-eth" type="text" class="input mono" value="${esc(ca.ETH || '')}" placeholder="ETH wallet address (synced with .env)" /></div>
+            <div><label class="field-label">Solana (SOL) Address</label><input id="b-sol" type="text" class="input mono" value="${esc(ca.SOL || '')}" placeholder="SOL wallet address (synced with .env)" /></div>
+          </div>
           <button type="submit" class="btn btn-primary">Save Shop Settings</button>
         </form>
       `;
@@ -1477,8 +1684,9 @@
             </div>
             <div class="grid-2">
               <div><label class="field-label">Order Mode</label><input id="r-type" type="text" class="input" value="manual_ticket" /></div>
-              <div><label class="field-label">Payment Ref</label><input id="r-ref" type="text" class="input mono" value="TXN-894120" /></div>
+              <div><label class="field-label">Payment Method</label><select id="r-method" class="select mono" style="color:var(--amber);"><option value="LTC">Litecoin (LTC)</option><option value="BTC">Bitcoin (BTC)</option><option value="ETH">Ethereum (ETH)</option><option value="SOL">Solana (SOL)</option><option value="STRIPE">Stripe Card (STRIPE)</option><option value="MANUAL_TICKET">Manual Ticket</option></select></div>
             </div>
+            <div><label class="field-label">Payment Ref</label><input id="r-ref" type="text" class="input mono" value="TXN-894120" /></div>
             <div>
               <label class="field-label">Items (Name | Qty | UnitPrice per line)</label>
               <textarea id="r-items" rows="3" class="textarea mono">Discord OWO Subscription - 1 Month | 2 | 0.24</textarea>
@@ -1599,7 +1807,7 @@
                 <tbody>
                   ${state.adminAuditLogs
                     .map(
-                      (l) => `<tr><td class="mono text-muted">${esc(String(l.created_at).slice(0, 19).replace('T', ' '))}</td><td>${esc(l.actor)}</td><td class="mono" style="color:var(--accent-text);">${esc(l.action)}</td><td class="text-muted">${esc(l.details)}</td></tr>`
+                      (l) => `<tr><td class="mono text-muted">${esc(String(l.created_at).slice(0, 19).replace('T', ' '))}</td><td>${esc(l.actor)}</td><td class="mono" style="color:var(--amber);">${esc(l.action)}</td><td class="text-muted">${esc(l.details)}</td></tr>`
                     )
                     .join('')}
                 </tbody>
@@ -1614,11 +1822,19 @@
       return `
         <div class="stack-lg">
           <div class="card card-pad row-between">
-            <div>
+            <div style="max-width:560px;">
               <h2 style="font-size:1rem; font-weight:600; color:#fff;">Database &amp; Storefront Backups</h2>
-              <p class="text-xs text-muted" style="margin-top:0.25rem;">Generates an atomic SQLite snapshot and sanitized JSON export.</p>
+              <p class="text-xs text-muted" style="margin-top:0.25rem;">
+                Create an atomic SQLite + JSON snapshot, or restore a JSON backup file. When transferring to a host, copy <span class="mono" style="color:var(--amber);">blank_store.sqlite3</span>, <span class="mono" style="color:var(--amber);">uploads/</span>, and <span class="mono" style="color:var(--amber);">.env</span> to keep all products and stock.
+              </p>
             </div>
-            <button type="button" class="btn btn-primary btn-sm" id="btn-create-backup">Create Backup Now</button>
+            <div class="row-gap">
+              <label class="btn btn-amber btn-sm" style="cursor:pointer;">
+                ${state.restoringBackup ? 'Restoring JSON...' : 'Restore JSON Backup'}
+                <input id="restore-backup-file" type="file" accept=".json,application/json" hidden />
+              </label>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-create-backup">Create Backup Now</button>
+            </div>
           </div>
           <div class="card card-pad">
             <h3 style="font-size:0.9rem; font-weight:600; color:#fff; margin-bottom:0.75rem;">Available Backup Archives</h3>
@@ -1630,7 +1846,7 @@
                       .map(
                         (b) => `<tr>
                           <td class="mono">${esc(b.filename)}</td>
-                          <td class="mono" style="color:var(--accent-text); text-transform:uppercase;">${esc(b.format)}</td>
+                          <td class="mono" style="color:var(--amber); text-transform:uppercase;">${esc(b.format)}</td>
                           <td class="mono">${(b.sizeBytes / 1024).toFixed(1)} KB</td>
                           <td class="mono text-muted">${esc(String(b.createdAt).slice(0, 19).replace('T', ' '))}</td>
                           <td><div class="row-gap"><button type="button" class="btn btn-emerald btn-sm" data-dl-backup="${esc(b.filename)}">Download</button><button type="button" class="btn btn-danger btn-sm" data-del-backup="${esc(b.filename)}">Del</button></div></td>
@@ -1673,6 +1889,43 @@
               <div><label class="field-label">Shop Name</label><input id="ec-sname" type="text" class="input" value="${esc(c.shopName)}" /></div>
               <div><label class="field-label">Currency</label><input id="ec-curr" type="text" maxlength="6" class="input mono" value="${esc(c.currency)}" /></div>
             </div>
+            <div class="grid-2" style="border-top:1px solid var(--border-soft); padding-top:1rem;">
+              <div><label class="field-label">LTC_ADDRESS (Litecoin)</label><input id="ec-ltc" type="text" class="input mono" value="${esc(c.ltcAddress || '')}" placeholder="Litecoin deposit address" /></div>
+              <div><label class="field-label">BTC_ADDRESS (Bitcoin)</label><input id="ec-btc" type="text" class="input mono" value="${esc(c.btcAddress || '')}" placeholder="Bitcoin deposit address" /></div>
+              <div><label class="field-label">ETH_ADDRESS (Ethereum)</label><input id="ec-eth" type="text" class="input mono" value="${esc(c.ethAddress || '')}" placeholder="Ethereum deposit address" /></div>
+              <div><label class="field-label">SOL_ADDRESS (Solana)</label><input id="ec-sol" type="text" class="input mono" value="${esc(c.solAddress || '')}" placeholder="Solana deposit address" /></div>
+            </div>
+            <div class="stripe-box stack-sm">
+              <div class="row-between">
+                <div>
+                  <h3 style="font-size:0.9rem; font-weight:600; color:#fff;">Stripe Card Payments Setup</h3>
+                  <p class="text-xs text-muted" style="margin-top:0.2rem;">Add your Stripe keys whenever ready. Webhook URL: <span class="mono" style="color:#a5b4fc;">/api/webhooks/stripe</span></p>
+                </div>
+                <span class="mono text-xs" style="color:${c.stripeSecretConfigured ? 'var(--emerald)' : 'var(--amber)'}; font-weight:600;">
+                  ${c.stripeSecretConfigured ? 'STRIPE ACTIVE' : 'WAITING FOR SECRET KEY'}
+                </span>
+              </div>
+              <div class="grid-2">
+                <div>
+                  <div class="row-between"><label class="field-label">STRIPE_SECRET_KEY (Write-Only)</label><span class="mono text-xs text-muted">${esc(c.stripeSecretHint || 'Not set')}</span></div>
+                  <input id="ec-stripe-secret" type="password" class="input mono" placeholder="sk_live_... or sk_test_... (leave blank to keep)" />
+                  ${c.stripeSecretConfigured ? `<label class="row-gap text-xs text-muted" style="margin-top:0.35rem;"><input id="ec-clear-stripe-secret" type="checkbox" /> Clear saved Stripe Secret Key</label>` : ''}
+                </div>
+                <div>
+                  <div class="row-between"><label class="field-label">STRIPE_WEBHOOK_SECRET (Write-Only)</label><span class="mono text-xs text-muted">${esc(c.stripeWebhookHint || 'Not set')}</span></div>
+                  <input id="ec-stripe-webhook" type="password" class="input mono" placeholder="whsec_... (optional for webhooks)" />
+                  ${c.stripeWebhookConfigured ? `<label class="row-gap text-xs text-muted" style="margin-top:0.35rem;"><input id="ec-clear-stripe-webhook" type="checkbox" /> Clear saved Webhook Secret</label>` : ''}
+                </div>
+                <div>
+                  <label class="field-label">STRIPE_PUBLISHABLE_KEY (Optional pk_...)</label>
+                  <input id="ec-stripe-pk" type="text" class="input mono" value="${esc(c.stripePublishableKey || '')}" placeholder="pk_live_... or pk_test_..." />
+                </div>
+                <div>
+                  <label class="field-label">STRIPE_CURRENCY (3-letter ISO)</label>
+                  <input id="ec-stripe-curr" type="text" maxlength="3" class="input mono" value="${esc(c.stripeCurrency || 'usd')}" placeholder="usd" />
+                </div>
+              </div>
+            </div>
             <div><label class="field-label">Payment Instructions</label><textarea id="ec-pay" rows="2" class="textarea">${esc(c.paymentInstructions)}</textarea></div>
             <div class="row-gap">
               <button type="submit" class="btn btn-primary btn-sm">Save Env &amp; Bot Config</button>
@@ -1695,7 +1948,7 @@
             <div class="card card-pad stack-sm">
               <h3 style="font-size:0.95rem; font-weight:600; color:#fff;">Session Signing Key</h3>
               <p class="text-xs text-muted">Rotating SESSION_SECRET invalidates all other customer and admin sessions.</p>
-              <p class="mono text-xs text-muted">Start both web + bot: <span style="color:var(--accent-text);">python3 main.py</span></p>
+              <p class="mono text-xs text-muted">Start both web + bot: <span style="color:var(--amber);">python3 main.py</span></p>
               <button type="button" class="btn btn-amber btn-sm" id="btn-rotate-secret">Rotate SESSION_SECRET Now</button>
             </div>
           </div>
@@ -1720,12 +1973,22 @@
       : 0;
     const total = Math.max(0, Number((state.cartSubtotal - discAmt).toFixed(2)));
     const hasManual = state.cartItems.some((i) => i.delivery_type === 'manual');
+    const cryptoAddresses = state.shopInfo.cryptoAddresses || {};
+    const selectedMethod = state.cartSelectedCoin;
+    const selectedCrypto = isCryptoCode(selectedMethod) ? selectedMethod : null;
+    const selectedAddr = selectedCrypto ? String(cryptoAddresses[selectedCrypto] || '').trim() : '';
+    const isStripeSelected = selectedMethod === 'STRIPE';
+    const stripeEnabled = Boolean(state.shopInfo.stripeEnabled);
+    const stripeCurrLabel = String(state.shopInfo.stripeCurrency || 'usd').toUpperCase();
+    const checkoutBlocked =
+      state.cartCheckingOut ||
+      (state.cartMode === 'auto_buy' && (!selectedMethod || (isStripeSelected && !stripeEnabled)));
 
     mount.innerHTML = `
       <div class="drawer-backdrop" id="cart-backdrop">
         <div class="drawer-panel">
           <div class="drawer-header">
-            <h2 style="font-size:1.1rem; font-weight:600; color:#fff;">Shopping Cart</h2>
+            <h2 style="font-size:1.1rem; font-weight:700; color:#fff;">Shopping Cart</h2>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-close-cart">Close</button>
           </div>
           <div class="drawer-body stack-md">
@@ -1739,7 +2002,7 @@
                 : state.cartItems.length === 0
                   ? `<div style="padding:3rem 1rem; text-align:center;">
                       <p class="text-sm" style="font-weight:600; color:#fff;">Your cart is empty</p>
-                      <p class="text-xs text-muted" style="margin-top:0.35rem;">Add items from the shop to checkout or open a ticket.</p>
+                      <p class="text-xs text-muted" style="margin-top:0.35rem;">Add items from the catalog to pay with crypto or card.</p>
                     </div>`
                   : `
                   <div class="list-divide">
@@ -1748,7 +2011,7 @@
                         (it) => `
                       <div class="row-between" style="padding:0.8rem 0;">
                         <div>
-                          <p class="text-sm" style="font-weight:500; color:#fff;">${esc(it.name)}</p>
+                          <p class="text-sm" style="font-weight:600; color:#fff;">${esc(it.name)}</p>
                           <p class="mono text-xs text-muted">${money(it.price)} each · Stock ${it.stock_count}${it.delivery_type === 'manual' ? ' · Manual' : ''}</p>
                         </div>
                         <div class="row-gap">
@@ -1767,14 +2030,66 @@
                   <div class="stack-xs" style="border-top:1px solid var(--border-subtle); padding-top:1rem;">
                     <p class="field-label">Order Method</p>
                     <div class="action-2col">
-                      <button type="button" class="btn ${state.cartMode === 'auto_buy' ? 'btn-primary' : 'btn-secondary'} btn-sm" data-cart-mode="auto_buy">Auto-Buy</button>
-                      <button type="button" class="btn ${state.cartMode === 'manual_ticket' ? 'btn-primary' : 'btn-secondary'} btn-sm" data-cart-mode="manual_ticket">Manual Ticket</button>
+                      <button type="button" class="btn ${state.cartMode === 'auto_buy' ? 'btn-amber' : 'btn-secondary'} btn-sm" data-cart-mode="auto_buy">Auto-Buy</button>
+                      <button type="button" class="btn ${state.cartMode === 'manual_ticket' ? 'btn-amber' : 'btn-secondary'} btn-sm" data-cart-mode="manual_ticket">Manual Ticket</button>
                     </div>
-                    <p class="text-xs text-muted">${state.cartMode === 'auto_buy' ? 'Places your order right away and sends details to your Discord DMs.' : 'Opens a private ticket channel in Discord with our staff.'}</p>
+                    <p class="text-xs text-muted">${state.cartMode === 'auto_buy' ? 'Select Crypto or Stripe Card below to pay for your order.' : 'Opens a private ticket channel in Discord with our staff.'}</p>
                     ${
                       hasManual || state.cartMode === 'manual_ticket'
                         ? `<div class="alert alert-amber" style="margin-bottom:0;">Manual delivery: download your invoice PNG from Orders after checkout and message <span class="mono">${esc(state.shopInfo.ownerDiscordId || 'the store owner')}</span> on Discord.</div>`
                         : ''
+                    }
+                  </div>
+
+                  <div class="stack-xs" style="border-top:1px solid var(--border-subtle); padding-top:1rem;">
+                    <div class="row-between">
+                      <p class="field-label" style="margin:0;">${state.cartMode === 'auto_buy' ? 'Select Payment Method (Required)' : 'Preferred Crypto Currency (Optional)'}</p>
+                      ${selectedMethod ? `<span class="mono text-xs" style="color:var(--amber); font-weight:600;">${esc(selectedMethod)} Selected</span>` : ''}
+                    </div>
+                    <div class="crypto-grid">
+                      ${CRYPTO_OPTIONS.map((coin) => {
+                        const isSel = selectedMethod === coin.code;
+                        const hasAddr = Boolean(String(cryptoAddresses[coin.code] || '').trim());
+                        return `
+                          <button type="button" class="crypto-card ${isSel ? 'selected' : ''}" data-cart-coin="${coin.code}">
+                            ${cryptoSvgHtml(coin.code, 22)}
+                            <div style="min-width:0;">
+                              <p class="font-display text-xs" style="font-weight:700; color:#fff;">${coin.code}</p>
+                              <p class="text-xs text-muted" style="font-size:0.68rem;">${coin.name}${hasAddr ? '' : ' · Ask staff'}</p>
+                            </div>
+                          </button>
+                        `;
+                      }).join('')}
+                    </div>
+                    <button type="button" class="crypto-card ${isStripeSelected ? 'stripe-selected' : ''}" style="width:100%;" data-cart-coin="STRIPE">
+                      ${cryptoSvgHtml('STRIPE', 22)}
+                      <div style="min-width:0;">
+                        <p class="font-display text-xs" style="font-weight:700; color:#fff;">Stripe Card (Credit / Debit)</p>
+                        <p class="text-xs text-muted" style="font-size:0.68rem;">${stripeEnabled ? `Instant Stripe Checkout · ${esc(stripeCurrLabel)}` : 'Add STRIPE_SECRET_KEY in .env or Admin Config'}</p>
+                      </div>
+                    </button>
+                    ${
+                      isStripeSelected
+                        ? `<div class="${stripeEnabled ? 'stripe-box' : 'alert alert-error'}" style="margin-bottom:0;">
+                            <p class="text-xs" style="color:${stripeEnabled ? '#e0e7ff' : '#fecaca'};">
+                              ${
+                                stripeEnabled
+                                  ? `Placing your order creates a Stripe Checkout session (${esc(stripeCurrLabel)}) and opens card payment in Orders & Bills.`
+                                  : 'Stripe secret key is missing. Configure STRIPE_SECRET_KEY in .env or Main Admin → Bot & Env Config, or pick crypto above.'
+                              }
+                            </p>
+                          </div>`
+                        : selectedCrypto
+                          ? `<div class="wallet-box">
+                              <div class="row-between">
+                                <span class="text-xs" style="color:var(--amber); font-weight:600;">${esc(selectedCrypto)} Deposit Address</span>
+                                ${selectedAddr ? `<button type="button" class="btn btn-secondary btn-sm" id="btn-copy-cart-wallet" data-addr="${esc(selectedAddr)}">${state.cartCopiedAddr ? 'Copied' : 'Copy'}</button>` : ''}
+                              </div>
+                              <p class="wallet-addr" style="margin-top:0.35rem;">${selectedAddr ? esc(selectedAddr) : `No ${esc(selectedCrypto)} wallet address configured in .env yet — ask staff or submit TXID later in Orders.`}</p>
+                            </div>`
+                          : state.cartMode === 'auto_buy'
+                            ? `<p class="text-xs" style="color:#fcd34d;">Choose LTC, BTC, ETH, SOL, or Stripe Card above to unlock checkout.</p>`
+                            : ''
                     }
                   </div>
 
@@ -1789,8 +2104,10 @@
 
                   ${
                     state.cartMode === 'auto_buy'
-                      ? `<div><label class="field-label">Payment Reference (Optional now)</label><input id="cart-payref" type="text" class="input" placeholder="Transaction ID or note" /><p class="text-xs text-dim" style="margin-top:0.35rem;">${esc(state.shopInfo.paymentInstructions)}</p></div>`
-                      : `<div><label class="field-label">Ticket Notes for Staff</label><textarea id="cart-notes" rows="2" class="textarea" placeholder="Preferred payment method or delivery instructions..."></textarea></div>`
+                      ? !isStripeSelected
+                        ? `<div><label class="field-label">Transaction ID / Hash (Optional now)</label><input id="cart-payref" type="text" class="input mono" ${selectedCrypto ? '' : 'disabled'} placeholder="${selectedCrypto ? `Enter ${selectedCrypto} TXID after sending payment` : 'Select a payment method above first'}" /><p class="text-xs text-dim" style="margin-top:0.35rem;">${esc(state.shopInfo.paymentInstructions)}</p></div>`
+                        : ''
+                      : `<div><label class="field-label">Ticket Notes for Staff</label><textarea id="cart-notes" rows="2" class="textarea" placeholder="Delivery details or questions for staff..."></textarea></div>`
                   }
 
                   ${state.cartError ? `<div class="alert alert-error">${esc(state.cartError)}</div>` : ''}
@@ -1806,8 +2123,22 @@
                 ${discAmt > 0 ? `<div class="row-between" style="color:var(--emerald);"><span>Discount</span><span class="mono">-${money(discAmt)}</span></div>` : ''}
                 <div class="row-between" style="font-weight:700; color:#fff;"><span>Total</span><span class="mono">${money(total)}</span></div>
               </div>
-              <button type="submit" class="btn btn-primary btn-full" ${state.cartCheckingOut ? 'disabled' : ''}>
-                ${state.cartCheckingOut ? 'Processing...' : state.cartMode === 'auto_buy' ? 'Place Auto-Buy Order' : 'Create Manual Ticket'}
+              <button type="submit" class="btn btn-primary btn-full" ${checkoutBlocked ? 'disabled' : ''}>
+                ${
+                  state.cartCheckingOut
+                    ? isStripeSelected
+                      ? 'Creating Stripe Session...'
+                      : 'Processing...'
+                    : state.cartMode === 'auto_buy'
+                      ? isStripeSelected
+                        ? stripeEnabled
+                          ? 'Continue to Stripe Card Payment'
+                          : 'Configure Stripe Keys First'
+                        : selectedCrypto
+                          ? `Place Order (${esc(selectedCrypto)})`
+                          : 'Select Payment Method First'
+                      : 'Create Manual Ticket'
+                }
               </button>
             </form>
           `
@@ -1829,7 +2160,7 @@
         <div class="grid-12">
           <div class="col-5 stack-sm">
             <div class="row-gap">
-              ${state.shopInfo.logoUrl ? `<img class="brand-logo" style="width:28px; height:28px;" src="${esc(state.shopInfo.logoUrl)}" alt="${esc(state.shopInfo.shopName)}" referrerpolicy="no-referrer" />` : ''}
+              ${state.shopInfo.logoUrl ? `<img class="brand-logo" style="width:28px; height:28px;" src="${esc(state.shopInfo.logoUrl)}" alt="${esc(state.shopInfo.shopName)}" referrerpolicy="no-referrer" onerror="this.style.display='none'" />` : ''}
               <strong class="font-display" style="color:#fff;">${esc(state.shopInfo.shopName)}</strong>
             </div>
             <p class="text-xs text-muted" style="max-width:22rem; line-height:1.6;">
@@ -1863,8 +2194,8 @@
             <div class="row-gap" style="padding-top:0.35rem;">
               ${
                 isCust
-                  ? `<button type="button" class="footer-link" style="color:var(--accent-text);" data-nav="orders">Signed in as ${esc(state.session.username)}</button>`
-                  : `<button type="button" class="footer-link" style="color:var(--accent-text);" data-nav="login">Member Sign In</button>`
+                  ? `<button type="button" class="footer-link" style="color:var(--amber);" data-nav="orders">Signed in as ${esc(state.session.username)}</button>`
+                  : `<button type="button" class="footer-link" style="color:var(--amber);" data-nav="login">Member Sign In</button>`
               }
               <span class="text-dim">·</span>
               <button type="button" class="footer-link" id="btn-footer-staff">Staff Login</button>
@@ -2105,7 +2436,117 @@
     const cMode = t.closest('[data-cart-mode]');
     if (cMode) {
       state.cartMode = cMode.getAttribute('data-cart-mode') === 'manual_ticket' ? 'manual_ticket' : 'auto_buy';
+      if (state.cartMode === 'manual_ticket' && state.cartSelectedCoin === 'STRIPE') {
+        state.cartSelectedCoin = null;
+      }
       renderCartDrawer();
+      return;
+    }
+
+    const cCoin = t.closest('[data-cart-coin]');
+    if (cCoin) {
+      state.cartSelectedCoin = cCoin.getAttribute('data-cart-coin') || null;
+      state.cartCopiedAddr = false;
+      state.cartError = '';
+      renderCartDrawer();
+      return;
+    }
+
+    const copyCartBtn = t.closest('#btn-copy-cart-wallet');
+    if (copyCartBtn) {
+      const addr = copyCartBtn.getAttribute('data-addr') || '';
+      if (addr && navigator.clipboard) {
+        await navigator.clipboard.writeText(addr).catch(() => {});
+        state.cartCopiedAddr = true;
+        renderCartDrawer();
+        setTimeout(() => {
+          state.cartCopiedAddr = false;
+          renderCartDrawer();
+        }, 1600);
+      }
+      return;
+    }
+
+    const oCoin = t.closest('[data-order-coin]');
+    if (oCoin) {
+      const oid = Number(oCoin.getAttribute('data-order-coin'));
+      const coin = oCoin.getAttribute('data-coin') || '';
+      if (oid && coin) {
+        state.orderCoinChoices[oid] = coin;
+        state.ordersErr = '';
+        renderMain();
+      }
+      return;
+    }
+
+    const sLinkBtn = t.closest('[data-stripe-link]');
+    if (sLinkBtn && state.session?.token) {
+      const oid = Number(sLinkBtn.getAttribute('data-stripe-link'));
+      if (oid) {
+        state.ordersErr = '';
+        state.ordersMsg = '';
+        state.stripeBusyOrderId = oid;
+        renderMain();
+        try {
+          const res = await api(`/api/customer/orders/${oid}/stripe-session`, {
+            method: 'POST',
+            token: state.session.token,
+          });
+          state.orderStripeUrls[oid] = res.checkoutUrl;
+          state.ordersMsg = `Stripe Checkout link ready for Order #${oid}. Click "Open Stripe Checkout" below.`;
+          await loadOrdersAndBill(oid);
+        } catch (err) {
+          state.ordersErr = err.message || 'Failed to create Stripe Checkout link.';
+        } finally {
+          state.stripeBusyOrderId = null;
+          renderMain();
+        }
+      }
+      return;
+    }
+
+    const sVerifyBtn = t.closest('[data-stripe-verify]');
+    if (sVerifyBtn && state.session?.token) {
+      const oid = Number(sVerifyBtn.getAttribute('data-stripe-verify'));
+      if (oid) {
+        const ord = state.orders.find((x) => x.id === oid);
+        state.ordersErr = '';
+        state.ordersMsg = '';
+        state.stripeBusyOrderId = oid;
+        renderMain();
+        try {
+          const res = await api(`/api/customer/orders/${oid}/verify-stripe`, {
+            method: 'POST',
+            token: state.session.token,
+            body: { sessionId: ord?.stripe_session_id || '' },
+          });
+          state.ordersMsg = res.alreadyCompleted
+            ? `Order #${oid} is already paid & completed.`
+            : `Stripe payment confirmed for Order #${oid}! Check your invoice & delivery.`;
+          await loadOrdersAndBill(oid);
+        } catch (err) {
+          state.ordersErr = err.message || 'Stripe verification check failed.';
+        } finally {
+          state.stripeBusyOrderId = null;
+          renderMain();
+        }
+      }
+      return;
+    }
+
+    const copyOrdBtn = t.closest('[data-copy-order-wallet]');
+    if (copyOrdBtn) {
+      const oid = Number(copyOrdBtn.getAttribute('data-copy-order-wallet'));
+      const addr = copyOrdBtn.getAttribute('data-addr') || '';
+      if (oid && addr && navigator.clipboard) {
+        await navigator.clipboard.writeText(addr).catch(() => {});
+        state.copiedOrderId = oid;
+        renderMain();
+        setTimeout(() => {
+          state.copiedOrderId = null;
+          renderMain();
+        }, 1600);
+      }
       return;
     }
 
@@ -2468,6 +2909,11 @@
     }
     if (t.id === 'cart-voucher-input') {
       state.cartDiscountCode = t.value;
+      return;
+    }
+    const orderRefOid = t.getAttribute('data-order-ref-input');
+    if (orderRefOid) {
+      state.orderRefInputs[Number(orderRefOid)] = t.value;
     }
   });
 
@@ -2479,6 +2925,33 @@
       state.selectedStockPid = Number(t.value);
       await loadAdminStockUnits();
       renderMain();
+      return;
+    }
+
+    if (t.id === 'restore-backup-file' && t.files?.[0]) {
+      const file = t.files[0];
+      t.value = '';
+      state.restoringBackup = true;
+      state.adminErr = '';
+      state.adminMsg = '';
+      renderMain();
+      try {
+        const raw = await file.text();
+        const backup = JSON.parse(raw);
+        const res = await api('/api/admin/backups/restore', {
+          method: 'POST',
+          token: state.session.token,
+          body: { backup },
+        });
+        state.adminMsg = `Backup restored: ${res.restored.products} product(s), ${res.restored.stockEntries} stock line(s), ${res.restored.orders} order(s).`;
+        await loadAdminAll();
+        await loadShopData();
+      } catch (err) {
+        state.adminErr = err.message || 'Invalid JSON backup file.';
+      } finally {
+        state.restoringBackup = false;
+        renderMain();
+      }
       return;
     }
 
@@ -2544,8 +3017,12 @@
         });
         state.session = { role: 'customer', ...res.user, token: res.token };
         await loadCart();
-        navigate('store');
-        showToast(`Welcome back, ${res.user.username}.`);
+        if (state.pendingStripeReturn) {
+          await processPendingStripeReturn();
+        } else {
+          navigate('store');
+          showToast(`Welcome back, ${res.user.username}.`);
+        }
       } catch (err) {
         if (alertBox) alertBox.innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
       }
@@ -2577,33 +3054,51 @@
 
     if (form.id === 'cart-checkout-form') {
       if (!state.session || state.session.role !== 'customer') return navigate('login', 'customer');
+      if (state.cartMode === 'auto_buy' && !state.cartSelectedCoin) {
+        state.cartError = 'Select Stripe Card or a cryptocurrency (LTC, BTC, ETH, or SOL) before placing your order.';
+        renderCartDrawer();
+        return;
+      }
+      if (state.cartSelectedCoin === 'STRIPE' && !state.shopInfo.stripeEnabled) {
+        state.cartError = 'Stripe secret key is not set yet in .env or Main Admin → Bot & Env Config.';
+        renderCartDrawer();
+        return;
+      }
       state.cartError = '';
       state.cartCheckingOut = true;
       renderCartDrawer();
       try {
         const payRefEl = document.getElementById('cart-payref');
         const notesEl = document.getElementById('cart-notes');
+        const isStripe = state.cartSelectedCoin === 'STRIPE';
         const res = await api('/api/customer/checkout', {
           method: 'POST',
           token: state.session.token,
           body: {
             mode: state.cartMode,
+            paymentMethod: state.cartSelectedCoin || (state.cartMode === 'manual_ticket' ? 'MANUAL_TICKET' : ''),
             discountCode: state.cartAppliedDiscount?.code || '',
-            paymentReference: state.cartMode === 'auto_buy' ? (payRefEl?.value || '') : '',
+            paymentReference: state.cartMode === 'auto_buy' && !isStripe ? (payRefEl?.value || '') : '',
             notes: notesEl?.value || '',
           },
         });
+        if (res.checkoutUrl) {
+          state.orderStripeUrls[res.orderId] = res.checkoutUrl;
+        }
         state.cartOpen = false;
         state.cartAppliedDiscount = null;
         state.cartDiscountCode = '';
+        state.cartSelectedCoin = null;
         await loadCart();
         await loadShopData();
         navigate('orders');
         await loadOrdersAndBill(res.orderId);
         showToast(
-          res.manualDeliveryNote
-            ? `Order #${res.orderId} created — download your invoice PNG and DM the Owner ID.`
-            : `Order #${res.orderId} placed.`
+          res.checkoutUrl
+            ? `Order #${res.orderId} ready for Stripe payment — click "Open Stripe Checkout" in Orders & Invoices.`
+            : res.manualDeliveryNote
+              ? `Order #${res.orderId} created — download your invoice PNG and DM the Owner ID.`
+              : `Order #${res.orderId} placed.`
         );
       } catch (err) {
         state.cartError = err.message;
@@ -2642,16 +3137,26 @@
 
     if (form.classList.contains('payref-form')) {
       const oid = Number(form.getAttribute('data-oid'));
+      const ord = state.orders.find((x) => x.id === oid);
+      const chosenCoin =
+        state.orderCoinChoices[oid] ||
+        (ord && isCryptoCode(ord.payment_method) ? String(ord.payment_method).toUpperCase() : '');
       const inp = form.querySelector('input');
       state.ordersErr = '';
       state.ordersMsg = '';
+      if (!chosenCoin || chosenCoin === 'STRIPE') {
+        state.ordersErr = 'Select a cryptocurrency (LTC, BTC, ETH, or SOL) before submitting a TXID.';
+        renderMain();
+        return;
+      }
       try {
         await api(`/api/customer/orders/${oid}/payment-ref`, {
           method: 'POST',
           token: state.session.token,
-          body: { reference: inp?.value || '' },
+          body: { paymentMethod: chosenCoin, reference: inp?.value || '' },
         });
-        state.ordersMsg = `Payment reference submitted for Order #${oid}.`;
+        state.orderRefInputs[oid] = '';
+        state.ordersMsg = `Payment reference (${chosenCoin}) submitted for Order #${oid}.`;
         await loadOrdersAndBill(oid);
       } catch (err) {
         state.ordersErr = err.message;
@@ -2783,10 +3288,15 @@
             logoUrl: document.getElementById('b-logo').value,
             ownerDiscordId: document.getElementById('b-owner').value,
             paymentInstructions: document.getElementById('b-payinst').value,
+            ltcAddress: document.getElementById('b-ltc').value.trim(),
+            btcAddress: document.getElementById('b-btc').value.trim(),
+            ethAddress: document.getElementById('b-eth').value.trim(),
+            solAddress: document.getElementById('b-sol').value.trim(),
           },
         });
-        state.adminMsg = 'Shop logo and branding settings saved.';
+        state.adminMsg = 'Shop logo, settings, and crypto wallets saved.';
         await loadShopData();
+        await loadAdminAll();
       } catch (err) {
         state.adminErr = err.message;
         renderMain();
@@ -2812,6 +3322,7 @@
       const subtotal = items.reduce((s, it) => s + it.quantity * it.unit_price, 0);
       const discAmt = Math.max(0, Number(document.getElementById('r-damt').value) || 0);
       const mark = document.getElementById('r-mark').value;
+      const payMethod = document.getElementById('r-method')?.value || 'LTC';
       state.rcpPreviewUrl = await renderReceiptPng({
         shopName: state.shopInfo.shopName,
         logoUrl: state.shopInfo.logoUrl,
@@ -2821,6 +3332,7 @@
         orderType: document.getElementById('r-type').value.trim() || 'manual_ticket',
         status: mark === 'PAID' ? 'completed' : 'awaiting_payment',
         paidMark: mark,
+        paymentMethod: payMethod,
         paymentRef: document.getElementById('r-ref').value.trim() || 'Manual Staff Issue',
         createdAt: new Date().toISOString(),
         items,
@@ -2878,6 +3390,10 @@
     if (form.id === 'env-config-form') {
       try {
         const tok = document.getElementById('ec-token').value.trim();
+        const stripeSec = document.getElementById('ec-stripe-secret')?.value.trim() || '';
+        const stripeWh = document.getElementById('ec-stripe-webhook')?.value.trim() || '';
+        const clearStripeSec = Boolean(document.getElementById('ec-clear-stripe-secret')?.checked);
+        const clearStripeWh = Boolean(document.getElementById('ec-clear-stripe-webhook')?.checked);
         const res = await api('/api/admin/env-config', {
           method: 'PATCH',
           token: state.session.token,
@@ -2893,14 +3409,25 @@
             shopName: document.getElementById('ec-sname').value,
             currency: document.getElementById('ec-curr').value,
             paymentInstructions: document.getElementById('ec-pay').value,
+            ltcAddress: document.getElementById('ec-ltc').value.trim(),
+            btcAddress: document.getElementById('ec-btc').value.trim(),
+            ethAddress: document.getElementById('ec-eth').value.trim(),
+            solAddress: document.getElementById('ec-sol').value.trim(),
+            stripePublishableKey: (document.getElementById('ec-stripe-pk')?.value || '').trim(),
+            stripeCurrency: (document.getElementById('ec-stripe-curr')?.value || 'usd').trim(),
+            ...(stripeSec ? { stripeSecretKey: stripeSec } : {}),
+            ...(stripeWh ? { stripeWebhookSecret: stripeWh } : {}),
+            ...(clearStripeSec ? { clearStripeSecretKey: true } : {}),
+            ...(clearStripeWh ? { clearStripeWebhookSecret: true } : {}),
             ...(tok ? { discordToken: tok } : {}),
           },
         });
         state.adminEnvConfig = { ...state.adminEnvConfig, ...res.config };
         state.adminMsg = res.lockdownUpdatedChannels
           ? `Saved config and hid non-verify channels (${res.lockdownUpdatedChannels} channel(s)).`
-          : 'Environment & Discord config saved.';
+          : 'Environment, Discord, crypto wallet & Stripe config saved.';
         await loadShopData();
+        await loadAdminAll();
       } catch (err) {
         state.adminErr = err.message;
         renderMain();
@@ -2927,5 +3454,9 @@
     }
   });
 
-  loadShopData();
+  loadShopData().then(() => {
+    if (state.pendingStripeReturn) {
+      processPendingStripeReturn();
+    }
+  });
 })();

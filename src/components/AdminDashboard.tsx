@@ -37,6 +37,7 @@ import type {
   VerifiedMember,
 } from '../types';
 import { downloadDataUrl, renderReceiptPng } from '../utils/receiptCanvas';
+import { formatPaymentMethodLabel } from './CryptoIcons';
 
 type AdminTab =
   | 'overview'
@@ -139,11 +140,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [brandCurrency, setBrandCurrency] = useState(shopInfo.currency);
   const [brandInstructions, setBrandInstructions] = useState(shopInfo.paymentInstructions);
   const [brandOwnerId, setBrandOwnerId] = useState(shopInfo.ownerDiscordId || '');
+  const [brandLtc, setBrandLtc] = useState(shopInfo.cryptoAddresses?.LTC || '');
+  const [brandBtc, setBrandBtc] = useState(shopInfo.cryptoAddresses?.BTC || '');
+  const [brandEth, setBrandEth] = useState(shopInfo.cryptoAddresses?.ETH || '');
+  const [brandSol, setBrandSol] = useState(shopInfo.cryptoAddresses?.SOL || '');
   const [uploadingImage, setUploadingImage] = useState(false);
 
   // Manual Receipt PNG Maker State
   const [rcpCustomer, setRcpCustomer] = useState('discord_buyer');
   const [rcpOrderType, setRcpOrderType] = useState('manual_ticket');
+  const [rcpPaymentMethod, setRcpPaymentMethod] = useState('LTC');
   const [rcpStatus, setRcpStatus] = useState('completed');
   const [rcpPaidMark, setRcpPaidMark] = useState<'PAID' | 'UNPAID'>('PAID');
   const [rcpItemsText, setRcpItemsText] = useState('Discord OWO Subscription - 1 Month | 2 | 0.24');
@@ -157,10 +163,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Backups State (Main Admin Only)
   const [backups, setBackups] = useState<BackupFileRecord[]>([]);
   const [creatingBackup, setCreatingBackup] = useState(false);
+  const [restoringBackup, setRestoringBackup] = useState(false);
 
   // Env & Bot Secrets Config State (Main Admin Only)
   const [envConfig, setEnvConfig] = useState<EnvConfigState | null>(null);
   const [envTokenInput, setEnvTokenInput] = useState('');
+  const [envStripeSecret, setEnvStripeSecret] = useState('');
+  const [envStripeWebhook, setEnvStripeWebhook] = useState('');
+  const [clearStripeSecret, setClearStripeSecret] = useState(false);
+  const [clearStripeWebhook, setClearStripeWebhook] = useState(false);
   const [savingEnvConfig, setSavingEnvConfig] = useState(false);
 
   // Admin Password Change State
@@ -179,12 +190,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setBrandCurrency(shopInfo.currency);
     setBrandInstructions(shopInfo.paymentInstructions);
     setBrandOwnerId(shopInfo.ownerDiscordId || '');
+    setBrandLtc(shopInfo.cryptoAddresses?.LTC || '');
+    setBrandBtc(shopInfo.cryptoAddresses?.BTC || '');
+    setBrandEth(shopInfo.cryptoAddresses?.ETH || '');
+    setBrandSol(shopInfo.cryptoAddresses?.SOL || '');
   }, [
     shopInfo.shopName,
     shopInfo.logoUrl,
     shopInfo.currency,
     shopInfo.paymentInstructions,
     shopInfo.ownerDiscordId,
+    shopInfo.cryptoAddresses?.LTC,
+    shopInfo.cryptoAddresses?.BTC,
+    shopInfo.cryptoAddresses?.ETH,
+    shopInfo.cryptoAddresses?.SOL,
   ]);
 
   const uploadImageFile = async (file: File): Promise<string> => {
@@ -339,6 +358,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       orderType: rcpOrderType,
       status: rcpStatus,
       paidMark: rcpPaidMark,
+      paymentMethod: rcpPaymentMethod,
       paymentRef: rcpPaymentRef.trim() || 'Manual Staff Issue',
       createdAt: new Date().toISOString(),
       items: parsedItems,
@@ -356,6 +376,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     shopInfo.currency,
     rcpCustomer,
     rcpOrderType,
+    rcpPaymentMethod,
     rcpStatus,
     rcpPaidMark,
     rcpItemsText,
@@ -948,10 +969,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           currency: brandCurrency,
           paymentInstructions: brandInstructions,
           ownerDiscordId: brandOwnerId,
+          ltcAddress: brandLtc.trim(),
+          btcAddress: brandBtc.trim(),
+          ethAddress: brandEth.trim(),
+          solAddress: brandSol.trim(),
         },
       });
-      setFeedback('Shop logo and branding settings saved.');
+      setFeedback('Shop settings and crypto wallet addresses saved.');
       onCatalogueChanged();
+      loadEnvConfig();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save shop settings.');
     }
@@ -991,6 +1017,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         orderType: rcpOrderType,
         status: rcpStatus,
         paidMark: rcpPaidMark,
+        paymentMethod: rcpPaymentMethod,
         paymentRef: rcpPaymentRef.trim() || 'Manual Staff Issue',
         createdAt: new Date().toISOString(),
         items: parsedItems,
@@ -1023,6 +1050,39 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setError(err instanceof Error ? err.message : 'Failed to create backup.');
     } finally {
       setCreatingBackup(false);
+    }
+  };
+
+  const handleRestoreBackupJson = async (file: File | undefined) => {
+    if (!file) return;
+    clearAlerts();
+    setRestoringBackup(true);
+    try {
+      const text = await file.text();
+      const snapshot = JSON.parse(text);
+      const res = await apiRequest<{
+        ok: boolean;
+        restored: { products: number; stockItems: number; orders: number; discounts: number };
+      }>('/api/admin/backups/restore', {
+        method: 'POST',
+        token: admin.token,
+        body: { snapshot },
+      });
+      setFeedback(
+        `Backup restored: ${res.restored.products} products, ${res.restored.stockItems} stock units, ${res.restored.discounts} vouchers, ${res.restored.orders} orders.`
+      );
+      loadOverview();
+      loadProducts();
+      loadOrders();
+      loadDiscounts();
+      loadUsers();
+      loadBackups();
+      loadEnvConfig();
+      onCatalogueChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to restore JSON backup.');
+    } finally {
+      setRestoringBackup(false);
     }
   };
 
@@ -1081,6 +1141,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             currency: envConfig.currency,
             paymentInstructions: envConfig.paymentInstructions,
             ownerDiscordId: envConfig.ownerDiscordId,
+            ltcAddress: envConfig.ltcAddress,
+            btcAddress: envConfig.btcAddress,
+            ethAddress: envConfig.ethAddress,
+            solAddress: envConfig.solAddress,
+            stripePublishableKey: envConfig.stripePublishableKey,
+            stripeCurrency: envConfig.stripeCurrency,
+            ...(envStripeSecret.trim() ? { stripeSecretKey: envStripeSecret.trim() } : {}),
+            ...(envStripeWebhook.trim() ? { stripeWebhookSecret: envStripeWebhook.trim() } : {}),
+            ...(clearStripeSecret ? { clearStripeSecretKey: true } : {}),
+            ...(clearStripeWebhook ? { clearStripeWebhookSecret: true } : {}),
             guildId: envConfig.guildId,
             staffRoleId: envConfig.staffRoleId,
             verifiedRoleId: envConfig.verifiedRoleId,
@@ -1094,10 +1164,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       );
       setEnvConfig((prev) => ({ ...(prev || res.config), ...res.config }));
       setEnvTokenInput('');
+      setEnvStripeSecret('');
+      setEnvStripeWebhook('');
+      setClearStripeSecret(false);
+      setClearStripeWebhook(false);
       setFeedback(
         res.lockdownUpdatedChannels
           ? `Saved config and hid non-verify channels on Unverified Role (${res.lockdownUpdatedChannels} channel(s) updated).`
-          : 'Environment settings & Discord configuration saved securely.'
+          : 'Environment settings, crypto wallets, Stripe keys & Discord configuration saved.'
       );
       onCatalogueChanged();
       loadAdminsAndLogs();
@@ -1208,7 +1282,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     <div className="mx-auto max-w-7xl px-6 py-8">
       <div className="grid gap-8 lg:grid-cols-12 items-start">
         {/* Sidebar Navigation (240px equivalent) */}
-        <aside className="lg:col-span-3 rounded-xl border border-white/[0.08] bg-[#12151B] p-4 space-y-4">
+        <aside className="lg:col-span-3 rounded-xl border border-white/[0.08] bg-[#111114] p-4 space-y-4">
           <div className="border-b border-white/[0.06] pb-3 px-2">
             <p className="text-xs text-slate-400">
               {admin.isSuperAdmin ? 'Main Admin' : 'Sub-Admin'}
@@ -1229,10 +1303,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     setTab(item.id);
                     clearAlerts();
                   }}
-                  className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
+                  className={`flex w-full items-center gap-2.5 rounded px-3 py-2 text-xs transition-colors cursor-pointer ${
                     tab === item.id
-                      ? 'bg-blue-600 text-white'
-                      : 'text-slate-400 hover:bg-white/[0.04] hover:text-white'
+                      ? 'bg-[#FAFAFA] text-[#09090B] font-bold'
+                      : 'text-zinc-400 font-medium hover:bg-white/[0.04] hover:text-white'
                   }`}
                 >
                   {item.icon}
@@ -1259,25 +1333,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           {tab === 'overview' && overview && (
             <div className="space-y-6">
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                <div className="rounded-xl border border-white/[0.08] bg-[#12151B] p-5">
+                <div className="rounded-xl border border-white/[0.08] bg-[#111114] p-5">
                   <p className="text-xs text-slate-400">Active Products</p>
                   <p className="mt-2 font-mono-tabular text-2xl font-semibold text-white">
                     {overview.counts.productCount}
                   </p>
                 </div>
-                <div className="rounded-xl border border-white/[0.08] bg-[#12151B] p-5">
+                <div className="rounded-xl border border-white/[0.08] bg-[#111114] p-5">
                   <p className="text-xs text-slate-400">Available Stock</p>
                   <p className="mt-2 font-mono-tabular text-2xl font-semibold text-white">
                     {overview.counts.stockCount}
                   </p>
                 </div>
-                <div className="rounded-xl border border-white/[0.08] bg-[#12151B] p-5">
+                <div className="rounded-xl border border-white/[0.08] bg-[#111114] p-5">
                   <p className="text-xs text-slate-400">Pending Orders</p>
                   <p className="mt-2 font-mono-tabular text-2xl font-semibold text-white">
                     {overview.counts.pendingOrders}
                   </p>
                 </div>
-                <div className="rounded-xl border border-white/[0.08] bg-[#12151B] p-5">
+                <div className="rounded-xl border border-white/[0.08] bg-[#111114] p-5">
                   <p className="text-xs text-slate-400">Verified Members</p>
                   <p className="mt-2 font-mono-tabular text-2xl font-semibold text-white">
                     {overview.counts.verifiedUsers}
@@ -1286,7 +1360,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
 
               {overview.revenue ? (
-                <div className="rounded-xl border border-white/[0.08] bg-[#12151B] p-6 space-y-6">
+                <div className="rounded-xl border border-white/[0.08] bg-[#111114] p-6 space-y-6">
                   <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.06] pb-4">
                     <div>
                       <h2 className="font-display text-lg font-semibold text-white">
@@ -1354,7 +1428,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 </div>
               ) : (
-                <div className="rounded-xl border border-white/[0.08] bg-[#12151B] p-6 text-sm text-slate-400">
+                <div className="rounded-xl border border-white/[0.08] bg-[#111114] p-6 text-sm text-slate-400">
                   Revenue analytics require the <span className="text-white">view_revenue</span> permission.
                 </div>
               )}
@@ -1367,7 +1441,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <div className="grid gap-6 lg:grid-cols-2">
                 <form
                   onSubmit={handleAddProduct}
-                  className="rounded-xl border border-white/[0.08] bg-[#12151B] p-6 space-y-4"
+                  className="rounded-xl border border-white/[0.08] bg-[#111114] p-6 space-y-4"
                 >
                   <h2 className="font-display text-base font-semibold text-white">Add Single Product</h2>
                   <input
@@ -1376,7 +1450,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     value={prodName}
                     onChange={(e) => setProdName(e.target.value)}
                     placeholder="Product Name"
-                    className="w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                   />
                   <div className="grid grid-cols-2 gap-3">
                     <input
@@ -1387,14 +1461,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       value={prodPrice}
                       onChange={(e) => setProdPrice(e.target.value)}
                       placeholder="Price"
-                      className="w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 font-mono-tabular text-xs text-white focus:border-blue-500 focus:outline-none"
+                      className="w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
                     />
                     <input
                       type="text"
                       value={prodCategory}
                       onChange={(e) => setProdCategory(e.target.value)}
                       placeholder="Category"
-                      className="w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                      className="w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                     />
                   </div>
                   <div className={prodDeliveryType === 'manual' ? 'grid grid-cols-2 gap-3' : ''}>
@@ -1407,7 +1481,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         onChange={(e) =>
                           setProdDeliveryType(e.target.value === 'manual' ? 'manual' : 'automatic')
                         }
-                        className="w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                        className="w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                       >
                         <option value="automatic">Automatic (Sends uploaded stock)</option>
                         <option value="manual">Manual (Buyer DMs Owner w/ Invoice)</option>
@@ -1426,7 +1500,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           value={prodManualStock}
                           onChange={(e) => setProdManualStock(e.target.value)}
                           placeholder="e.g. 2"
-                          className="w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 font-mono-tabular text-xs text-white focus:border-blue-500 focus:outline-none"
+                          className="w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
                         />
                       </div>
                     )}
@@ -1438,9 +1512,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         value={prodImage}
                         onChange={(e) => setProdImage(e.target.value)}
                         placeholder="Image URL or upload file below"
-                        className="flex-1 rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                        className="flex-1 rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                       />
-                      <label className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#0B0D11] px-3 py-2 text-xs font-medium text-slate-200 hover:border-white/30 hover:text-white cursor-pointer shrink-0">
+                      <label className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#09090B] px-3 py-2 text-xs font-medium text-slate-200 hover:border-white/30 hover:text-white cursor-pointer shrink-0">
                         <ImagePlus className="h-3.5 w-3.5" />
                         <span>{uploadingImage ? 'Uploading...' : 'Upload'}</span>
                         <input
@@ -1457,7 +1531,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </label>
                     </div>
                     {prodImage && (
-                      <div className="overflow-hidden rounded-lg border border-white/10 bg-[#0B0D11] aspect-[4/3] max-h-36">
+                      <div className="overflow-hidden rounded-lg border border-white/10 bg-[#09090B] aspect-[4/3] max-h-36">
                         <img
                           src={prodImage}
                           alt="Product preview"
@@ -1472,11 +1546,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     value={prodDesc}
                     onChange={(e) => setProdDesc(e.target.value)}
                     placeholder="Description"
-                    className="w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                   />
                   <button
                     type="submit"
-                    className="w-full rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500 cursor-pointer"
+                    className="w-full rounded-lg bg-[#FAFAFA] px-4 py-2 text-xs font-bold text-[#09090B] hover:bg-zinc-200 cursor-pointer"
                   >
                     Create Product
                   </button>
@@ -1484,7 +1558,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                 <form
                   onSubmit={handleMassImport}
-                  className="rounded-xl border border-white/[0.08] bg-[#12151B] p-6 space-y-4"
+                  className="rounded-xl border border-white/[0.08] bg-[#111114] p-6 space-y-4"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
@@ -1499,7 +1573,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         text blocks.
                       </p>
                     </div>
-                    <label className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#0B0D11] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-white/30 hover:text-white cursor-pointer shrink-0">
+                    <label className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#09090B] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-white/30 hover:text-white cursor-pointer shrink-0">
                       <Upload className="h-3.5 w-3.5" />
                       <span>Load .txt File</span>
                       <input
@@ -1525,18 +1599,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     placeholder={
                       'Product: CapCut Pro Lifetime\nPrice: 0.55\nDescription: CapCut Pro access...\nStock: 0\n\n— OR pipe format —\n2020 Aged Account | 0.65 | Full Email Access | Aged Accounts | mail1:pass1;mail2:pass2 | automatic'
                     }
-                    className="w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 font-mono-tabular text-xs text-white focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
                   />
                   <button
                     type="submit"
-                    className="w-full rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500 cursor-pointer"
+                    className="w-full rounded-lg bg-[#FAFAFA] px-4 py-2 text-xs font-bold text-[#09090B] hover:bg-zinc-200 cursor-pointer"
                   >
                     Import Mass Products
                   </button>
                 </form>
               </div>
 
-              <div className="rounded-xl border border-white/[0.08] bg-[#12151B] p-6">
+              <div className="rounded-xl border border-white/[0.08] bg-[#111114] p-6">
                 <h2 className="font-display text-base font-semibold text-white">Catalogue Inventory</h2>
                 <div className="mt-4 overflow-x-auto">
                   <table className="w-full text-left text-xs">
@@ -1565,9 +1639,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   className="h-8 w-10 rounded object-cover border border-white/10"
                                 />
                               ) : (
-                                <div className="h-8 w-10 rounded border border-white/10 bg-[#0B0D11]" />
+                                <div className="h-8 w-10 rounded border border-white/10 bg-[#09090B]" />
                               )}
-                              <label className="rounded border border-white/15 bg-[#0B0D11] px-2 py-1 text-[11px] text-slate-300 hover:text-white cursor-pointer">
+                              <label className="rounded border border-white/15 bg-[#09090B] px-2 py-1 text-[11px] text-slate-300 hover:text-white cursor-pointer">
                                 Change
                                 <input
                                   type="file"
@@ -1598,7 +1672,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               className={`rounded-md border px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
                                 p.delivery_type === 'manual'
                                   ? 'border-amber-500/30 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
-                                  : 'border-white/15 bg-[#0B0D11] text-slate-200 hover:text-white'
+                                  : 'border-white/15 bg-[#09090B] text-slate-200 hover:text-white'
                               }`}
                             >
                               {p.delivery_type === 'manual' ? 'Manual' : 'Automatic'}
@@ -1608,7 +1682,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <button
                               type="button"
                               onClick={() => handleToggleProductActive(p)}
-                              className="rounded-md border border-white/15 bg-[#0B0D11] px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:text-white cursor-pointer"
+                              className="rounded-md border border-white/15 bg-[#09090B] px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:text-white cursor-pointer"
                             >
                               {p.active === 1 ? 'Hide' : 'Restore'}
                             </button>
@@ -1628,7 +1702,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             const isManualStockProduct = selectedProduct?.delivery_type === 'manual';
             return (
             <div className="space-y-6">
-              <div className="rounded-xl border border-white/[0.08] bg-[#12151B] p-6 space-y-5">
+              <div className="rounded-xl border border-white/[0.08] bg-[#111114] p-6 space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-4">
                   <h2 className="font-display text-base font-semibold text-white">
                     {isManualStockProduct ? 'Manage Manual Stock Quantity' : 'Manage Digital Stock'}
@@ -1636,7 +1710,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <select
                     value={selectedProductId}
                     onChange={(e) => setSelectedProductId(Number(e.target.value))}
-                    className="rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                    className="rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                   >
                     {products.map((p) => (
                       <option key={p.id} value={p.id}>
@@ -1679,20 +1753,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           value={manualStockQty}
                           onChange={(e) => setManualStockQty(e.target.value)}
                           placeholder="e.g. 2"
-                          className="w-36 rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 font-mono-tabular text-sm font-semibold text-white focus:border-blue-500 focus:outline-none"
+                          className="w-36 rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-sm font-semibold text-white focus:border-amber-500 focus:outline-none"
                         />
                       </div>
                       <button
                         type="button"
                         onClick={() => handleUpdateManualStock('set')}
-                        className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500 cursor-pointer"
+                        className="rounded-lg bg-[#FAFAFA] px-4 py-2 text-xs font-bold text-[#09090B] hover:bg-zinc-200 cursor-pointer"
                       >
                         Set Exact Stock
                       </button>
                       <button
                         type="button"
                         onClick={() => handleUpdateManualStock('add')}
-                        className="rounded-lg border border-white/15 bg-[#0B0D11] px-4 py-2 text-xs font-medium text-slate-200 hover:border-white/30 hover:text-white cursor-pointer"
+                        className="rounded-lg border border-white/15 bg-[#09090B] px-4 py-2 text-xs font-medium text-slate-200 hover:border-white/30 hover:text-white cursor-pointer"
                       >
                         + Add to Current
                       </button>
@@ -1719,12 +1793,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         value={bulkStockInput}
                         onChange={(e) => setBulkStockInput(e.target.value)}
                         placeholder={'email1@firstmail.ltd:pass123:token...\nemail2@firstmail.ltd:pass456:token...'}
-                        className="w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 font-mono-tabular text-xs text-white focus:border-blue-500 focus:outline-none"
+                        className="w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
                       />
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <button
                           type="submit"
-                          className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500 cursor-pointer"
+                          className="rounded-lg bg-[#FAFAFA] px-4 py-2 text-xs font-bold text-[#09090B] hover:bg-zinc-200 cursor-pointer"
                         >
                           Add Stock Lines
                         </button>
@@ -1777,7 +1851,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
           {/* ORDERS & TICKETS */}
           {tab === 'orders' && (
-            <div className="rounded-xl border border-white/[0.08] bg-[#12151B] p-6 space-y-4">
+            <div className="rounded-xl border border-white/[0.08] bg-[#111114] p-6 space-y-4">
               <h2 className="font-display text-base font-semibold text-white">
                 Orders & Manual Tickets
               </h2>
@@ -1793,8 +1867,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             #{order.id} · {order.customer_username || 'Discord User'} ·{' '}
                             {order.order_type}
                           </p>
-                          <p className="text-xs text-slate-400">
-                            Status: <span className="text-slate-200">{order.status}</span> · Ref:{' '}
+                          <p className="text-xs text-zinc-400">
+                            Status: <span className="text-zinc-200">{order.status}</span> · Method:{' '}
+                            <span className="font-mono-tabular text-amber-400">
+                              {formatPaymentMethodLabel(order.payment_method)}
+                            </span>{' '}
+                            · Ref:{' '}
                             <span className="font-mono-tabular">
                               {order.payment_reference || 'None'}
                             </span>
@@ -1843,7 +1921,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
           {/* ENQUIRIES DESK */}
           {tab === 'enquiries' && (
-            <div className="rounded-xl border border-white/[0.08] bg-[#12151B] p-6 space-y-4">
+            <div className="rounded-xl border border-white/[0.08] bg-[#111114] p-6 space-y-4">
               <h2 className="font-display text-base font-semibold text-white">
                 Customer Search Enquiries
               </h2>
@@ -1883,7 +1961,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             setOfferInputs((prev) => ({ ...prev, [enq.id]: e.target.value }))
                           }
                           placeholder="Enter staff offer / DM deal summary..."
-                          className="flex-1 rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                          className="flex-1 rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                         />
                         <button
                           type="button"
@@ -1905,7 +1983,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <div className="grid gap-6 lg:grid-cols-12 items-start">
               <form
                 onSubmit={handleSaveDiscount}
-                className="lg:col-span-5 rounded-xl border border-white/[0.08] bg-[#12151B] p-6 space-y-4"
+                className="lg:col-span-5 rounded-xl border border-white/[0.08] bg-[#111114] p-6 space-y-4"
               >
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="font-display text-base font-semibold text-white">
@@ -1930,7 +2008,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     value={discCode}
                     onChange={(e) => setDiscCode(e.target.value)}
                     placeholder="Enter voucher code"
-                    className="mt-1 w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 font-mono-tabular text-xs text-white uppercase placeholder:normal-case placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
+                    className="mt-1 w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white uppercase placeholder:normal-case placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
                   />
                 </div>
 
@@ -1944,7 +2022,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       required
                       value={discPercent}
                       onChange={(e) => setDiscPercent(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 font-mono-tabular text-xs text-white focus:border-blue-500 focus:outline-none"
+                      className="mt-1 w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
                     />
                   </div>
                   <div>
@@ -1955,7 +2033,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       required
                       value={discMaxUses}
                       onChange={(e) => setDiscMaxUses(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 font-mono-tabular text-xs text-white focus:border-blue-500 focus:outline-none"
+                      className="mt-1 w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
                     />
                   </div>
                 </div>
@@ -1985,13 +2063,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                 <button
                   type="submit"
-                  className="w-full rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500 cursor-pointer"
+                  className="w-full rounded-lg bg-[#FAFAFA] px-4 py-2 text-xs font-bold text-[#09090B] hover:bg-zinc-200 cursor-pointer"
                 >
                   {editingVoucherCode ? 'Save Voucher Changes' : 'Create Voucher'}
                 </button>
               </form>
 
-              <div className="lg:col-span-7 rounded-xl border border-white/[0.08] bg-[#12151B] p-6 space-y-4">
+              <div className="lg:col-span-7 rounded-xl border border-white/[0.08] bg-[#111114] p-6 space-y-4">
                 <h2 className="font-display text-base font-semibold text-white">All Vouchers</h2>
                 <div className="divide-y divide-white/[0.06]">
                   {discounts.length === 0 ? (
@@ -2014,14 +2092,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           <button
                             type="button"
                             onClick={() => handleStartEditDiscount(d)}
-                            className="rounded-md border border-white/15 bg-[#0B0D11] px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:border-white/30 hover:text-white cursor-pointer"
+                            className="rounded-md border border-white/15 bg-[#09090B] px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:border-white/30 hover:text-white cursor-pointer"
                           >
                             Edit
                           </button>
                           <button
                             type="button"
                             onClick={() => handleToggleDiscountActive(d)}
-                            className="rounded-md border border-white/15 bg-[#0B0D11] px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:border-white/30 hover:text-white cursor-pointer"
+                            className="rounded-md border border-white/15 bg-[#09090B] px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:border-white/30 hover:text-white cursor-pointer"
                           >
                             {d.active === 1 ? 'Pause' : 'Enable'}
                           </button>
@@ -2045,7 +2123,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           {tab === 'branding' && (
             <form
               onSubmit={handleSaveShopSettings}
-              className="rounded-xl border border-white/[0.08] bg-[#12151B] p-6 space-y-5"
+              className="rounded-xl border border-white/[0.08] bg-[#111114] p-6 space-y-5"
             >
               <div>
                 <h2 className="font-display text-base font-semibold text-white">
@@ -2058,7 +2136,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               <div className="grid gap-6 md:grid-cols-12 items-start">
                 <div className="md:col-span-4 space-y-3">
-                  <div className="flex h-36 w-36 items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-[#0B0D11]">
+                  <div className="flex h-36 w-36 items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-[#09090B]">
                     {brandLogoUrl ? (
                       <img
                         src={brandLogoUrl}
@@ -2070,7 +2148,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <Store className="h-10 w-10 text-slate-600" />
                     )}
                   </div>
-                  <label className="inline-flex items-center gap-2 rounded-lg border border-white/15 bg-[#0B0D11] px-3 py-2 text-xs font-medium text-slate-200 hover:border-white/30 hover:text-white cursor-pointer">
+                  <label className="inline-flex items-center gap-2 rounded-lg border border-white/15 bg-[#09090B] px-3 py-2 text-xs font-medium text-slate-200 hover:border-white/30 hover:text-white cursor-pointer">
                     <ImagePlus className="h-3.5 w-3.5" />
                     <span>{uploadingImage ? 'Uploading...' : 'Upload Shop Logo'}</span>
                     <input
@@ -2096,7 +2174,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         required
                         value={brandName}
                         onChange={(e) => setBrandName(e.target.value)}
-                        className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                        className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                       />
                     </div>
                     <div>
@@ -2107,7 +2185,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         maxLength={6}
                         value={brandCurrency}
                         onChange={(e) => setBrandCurrency(e.target.value)}
-                        className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 font-mono-tabular text-xs text-white focus:border-blue-500 focus:outline-none"
+                        className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
                       />
                     </div>
                   </div>
@@ -2119,7 +2197,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       value={brandLogoUrl}
                       onChange={(e) => setBrandLogoUrl(e.target.value)}
                       placeholder="/uploads/... or https://..."
-                      className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                      className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                     />
                   </div>
 
@@ -2132,7 +2210,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       value={brandOwnerId}
                       onChange={(e) => setBrandOwnerId(e.target.value)}
                       placeholder="e.g. 123456789012345678 or @owner"
-                      className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 font-mono-tabular text-xs text-white focus:border-blue-500 focus:outline-none"
+                      className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
                     />
                   </div>
 
@@ -2144,13 +2222,56 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       rows={3}
                       value={brandInstructions}
                       onChange={(e) => setBrandInstructions(e.target.value)}
-                      className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                      className="mt-1.5 w-full rounded-md border border-white/10 bg-[#09090B] px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                     />
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2 border-t border-white/[0.06] pt-4">
+                    <div>
+                      <label className="text-xs font-medium text-slate-300">Litecoin (LTC) Address</label>
+                      <input
+                        type="text"
+                        value={brandLtc}
+                        onChange={(e) => setBrandLtc(e.target.value)}
+                        placeholder="LTC wallet address (synced with .env)"
+                        className="mt-1 w-full rounded-md border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-medium text-slate-300">Bitcoin (BTC) Address</label>
+                      <input
+                        type="text"
+                        value={brandBtc}
+                        onChange={(e) => setBrandBtc(e.target.value)}
+                        placeholder="BTC wallet address (synced with .env)"
+                        className="mt-1 w-full rounded-md border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-medium text-slate-300">Ethereum (ETH) Address</label>
+                      <input
+                        type="text"
+                        value={brandEth}
+                        onChange={(e) => setBrandEth(e.target.value)}
+                        placeholder="ETH wallet address (synced with .env)"
+                        className="mt-1 w-full rounded-md border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-medium text-slate-300">Solana (SOL) Address</label>
+                      <input
+                        type="text"
+                        value={brandSol}
+                        onChange={(e) => setBrandSol(e.target.value)}
+                        placeholder="SOL wallet address (synced with .env)"
+                        className="mt-1 w-full rounded-md border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
+                      />
+                    </div>
                   </div>
 
                   <button
                     type="submit"
-                    className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500 cursor-pointer"
+                    className="rounded-lg bg-[#FAFAFA] px-4 py-2 text-xs font-bold text-[#09090B] hover:bg-zinc-200 cursor-pointer"
                   >
                     Save Shop Settings
                   </button>
@@ -2164,7 +2285,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <div className="grid gap-6 lg:grid-cols-12 items-start">
               <form
                 onSubmit={handleGenerateManualReceipt}
-                className="lg:col-span-6 rounded-xl border border-white/[0.08] bg-[#12151B] p-6 space-y-4"
+                className="lg:col-span-6 rounded-xl border border-white/[0.08] bg-[#111114] p-6 space-y-4"
               >
                 <div>
                   <h2 className="font-display text-base font-semibold text-white">
@@ -2182,12 +2303,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     value={rcpCustomer}
                     onChange={(e) => setRcpCustomer(e.target.value)}
                     placeholder="Customer Discord Username"
-                    className="w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                   />
                   <select
                     value={rcpStatus}
                     onChange={(e) => setRcpStatus(e.target.value)}
-                    className="w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                   >
                     <option value="completed">completed</option>
                     <option value="ticket_open">ticket_open</option>
@@ -2198,29 +2319,41 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     onChange={(e) =>
                       setRcpPaidMark(e.target.value === 'UNPAID' ? 'UNPAID' : 'PAID')
                     }
-                    className="w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 font-mono-tabular text-xs font-semibold text-white focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs font-semibold text-white focus:border-amber-500 focus:outline-none"
                   >
                     <option value="PAID">STAMP: PAID</option>
                     <option value="UNPAID">STAMP: UNPAID</option>
                   </select>
                 </div>
 
-                <div className="grid gap-3 sm:grid-cols-2">
+                <div className="grid gap-3 sm:grid-cols-3">
                   <select
                     value={rcpOrderType}
                     onChange={(e) => setRcpOrderType(e.target.value)}
-                    className="w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-md border border-white/10 bg-[#09090B] px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                   >
                     <option value="manual_ticket">manual_ticket</option>
                     <option value="auto_buy">auto_buy</option>
                     <option value="enquiry_deal">enquiry_deal</option>
+                  </select>
+                  <select
+                    value={rcpPaymentMethod}
+                    onChange={(e) => setRcpPaymentMethod(e.target.value)}
+                    className="w-full rounded-md border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-amber-400 focus:border-amber-500 focus:outline-none"
+                  >
+                    <option value="LTC">Litecoin (LTC)</option>
+                    <option value="BTC">Bitcoin (BTC)</option>
+                    <option value="ETH">Ethereum (ETH)</option>
+                    <option value="SOL">Solana (SOL)</option>
+                    <option value="STRIPE">Stripe Card (STRIPE)</option>
+                    <option value="MANUAL_TICKET">Manual Ticket</option>
                   </select>
                   <input
                     type="text"
                     value={rcpPaymentRef}
                     onChange={(e) => setRcpPaymentRef(e.target.value)}
                     placeholder="Payment Reference / TxID"
-                    className="w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 font-mono-tabular text-xs text-white focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-md border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
                   />
                 </div>
 
@@ -2233,7 +2366,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     required
                     value={rcpItemsText}
                     onChange={(e) => setRcpItemsText(e.target.value)}
-                    className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 font-mono-tabular text-xs text-white focus:border-blue-500 focus:outline-none"
+                    className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
                   />
                 </div>
 
@@ -2243,7 +2376,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     value={rcpDiscountCode}
                     onChange={(e) => setRcpDiscountCode(e.target.value)}
                     placeholder="Voucher Code (optional)"
-                    className="w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 font-mono-tabular text-xs text-white uppercase focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white uppercase focus:border-amber-500 focus:outline-none"
                   />
                   <input
                     type="number"
@@ -2252,7 +2385,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     value={rcpDiscountAmount}
                     onChange={(e) => setRcpDiscountAmount(e.target.value)}
                     placeholder="Discount Amount"
-                    className="w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 font-mono-tabular text-xs text-white focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
                   />
                 </div>
 
@@ -2261,19 +2394,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   value={rcpNotes}
                   onChange={(e) => setRcpNotes(e.target.value)}
                   placeholder="Receipt Notes (optional)"
-                  className="w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                  className="w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                 />
 
                 <button
                   type="submit"
                   disabled={generatingReceipt}
-                  className="w-full rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500 disabled:opacity-60 cursor-pointer"
+                  className="w-full rounded-lg bg-[#FAFAFA] px-4 py-2 text-xs font-bold text-[#09090B] hover:bg-zinc-200 disabled:opacity-60 cursor-pointer"
                 >
                   {generatingReceipt ? 'Generating PNG...' : 'Generate Receipt PNG'}
                 </button>
               </form>
 
-              <div className="lg:col-span-6 rounded-xl border border-white/[0.08] bg-[#12151B] p-6 space-y-4">
+              <div className="lg:col-span-6 rounded-xl border border-white/[0.08] bg-[#111114] p-6 space-y-4">
                 <div className="flex items-center justify-between">
                   <h2 className="font-display text-base font-semibold text-white">Receipt Preview</h2>
                   {rcpPreviewUrl && (
@@ -2295,7 +2428,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     className="w-full rounded-lg border border-white/10"
                   />
                 ) : (
-                  <div className="flex h-64 items-center justify-center rounded-lg border border-white/10 bg-[#0B0D11] text-xs text-slate-400">
+                  <div className="flex h-64 items-center justify-center rounded-lg border border-white/10 bg-[#09090B] text-xs text-slate-400">
                     Fill out the receipt details and click Generate Receipt PNG.
                   </div>
                 )}
@@ -2308,7 +2441,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <div className="grid gap-6 lg:grid-cols-12 items-start">
               <form
                 onSubmit={handleProvisionMember}
-                className="lg:col-span-5 rounded-xl border border-white/[0.08] bg-[#12151B] p-6 space-y-4"
+                className="lg:col-span-5 rounded-xl border border-white/[0.08] bg-[#111114] p-6 space-y-4"
               >
                 <h2 className="font-display text-base font-semibold text-white">
                   Provision Verified Discord User
@@ -2322,7 +2455,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   value={newMemberUser}
                   onChange={(e) => setNewMemberUser(e.target.value)}
                   placeholder="Discord Username"
-                  className="w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                  className="w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                 />
                 <input
                   type="password"
@@ -2331,24 +2464,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   value={newMemberPass}
                   onChange={(e) => setNewMemberPass(e.target.value)}
                   placeholder="Initial Password (min 6 chars)"
-                  className="w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                  className="w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                 />
                 <input
                   type="text"
                   value={newMemberDiscordId}
                   onChange={(e) => setNewMemberDiscordId(e.target.value)}
                   placeholder="Discord User ID (optional snowflake)"
-                  className="w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 font-mono-tabular text-xs text-white focus:border-blue-500 focus:outline-none"
+                  className="w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
                 />
                 <button
                   type="submit"
-                  className="w-full rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500 cursor-pointer"
+                  className="w-full rounded-lg bg-[#FAFAFA] px-4 py-2 text-xs font-bold text-[#09090B] hover:bg-zinc-200 cursor-pointer"
                 >
                   Create Verified Account
                 </button>
               </form>
 
-              <div className="lg:col-span-7 rounded-xl border border-white/[0.08] bg-[#12151B] p-6">
+              <div className="lg:col-span-7 rounded-xl border border-white/[0.08] bg-[#111114] p-6">
                 <h2 className="font-display text-base font-semibold text-white">
                   Verified Customer Accounts
                 </h2>
@@ -2370,7 +2503,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <button
                           type="button"
                           onClick={() => handleToggleUser(u)}
-                          className="rounded-md border border-white/15 bg-[#0B0D11] px-2.5 py-1 text-[11px] text-slate-200 hover:text-white cursor-pointer"
+                          className="rounded-md border border-white/15 bg-[#09090B] px-2.5 py-1 text-[11px] text-slate-200 hover:text-white cursor-pointer"
                         >
                           {u.verified === 1 ? 'Suspend' : 'Restore'}
                         </button>
@@ -2388,7 +2521,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <div className="grid gap-6 lg:grid-cols-12 items-start">
                 <form
                   onSubmit={handleCreateAdmin}
-                  className="lg:col-span-5 rounded-xl border border-white/[0.08] bg-[#12151B] p-6 space-y-4"
+                  className="lg:col-span-5 rounded-xl border border-white/[0.08] bg-[#111114] p-6 space-y-4"
                 >
                   <div className="flex items-center gap-2">
                     <KeyRound className="h-4 w-4 text-blue-400" />
@@ -2402,7 +2535,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     value={newAdminUser}
                     onChange={(e) => setNewAdminUser(e.target.value)}
                     placeholder="Admin Username"
-                    className="w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                   />
                   <input
                     type="password"
@@ -2411,7 +2544,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     value={newAdminPass}
                     onChange={(e) => setNewAdminPass(e.target.value)}
                     placeholder="Password (min 8 chars)"
-                    className="w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                   />
 
                   <div className="space-y-2 pt-1">
@@ -2440,13 +2573,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                   <button
                     type="submit"
-                    className="w-full rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500 cursor-pointer"
+                    className="w-full rounded-lg bg-[#FAFAFA] px-4 py-2 text-xs font-bold text-[#09090B] hover:bg-zinc-200 cursor-pointer"
                   >
                     Create Sub-Admin
                   </button>
                 </form>
 
-                <div className="lg:col-span-7 rounded-xl border border-white/[0.08] bg-[#12151B] p-6 space-y-4">
+                <div className="lg:col-span-7 rounded-xl border border-white/[0.08] bg-[#111114] p-6 space-y-4">
                   <h2 className="font-display text-base font-semibold text-white">
                     Admin Accounts & Roles
                   </h2>
@@ -2471,7 +2604,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleToggleAdminActive(a)}
-                                className="rounded-md border border-white/15 bg-[#0B0D11] px-2.5 py-1 text-[11px] text-slate-200 hover:text-white cursor-pointer"
+                                className="rounded-md border border-white/15 bg-[#09090B] px-2.5 py-1 text-[11px] text-slate-200 hover:text-white cursor-pointer"
                               >
                                 {a.active === 1 ? 'Disable' : 'Enable'}
                               </button>
@@ -2492,7 +2625,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
 
               {/* Security Audit Log */}
-              <div className="rounded-xl border border-white/[0.08] bg-[#12151B] p-6">
+              <div className="rounded-xl border border-white/[0.08] bg-[#111114] p-6">
                 <h2 className="font-display text-base font-semibold text-white">
                   Security Audit Trail
                 </h2>
@@ -2529,27 +2662,44 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           {/* DATABASE BACKUPS (MAIN ADMIN ONLY) */}
           {tab === 'backups' && admin.isSuperAdmin && (
             <div className="space-y-6">
-              <div className="rounded-xl border border-white/[0.08] bg-[#12151B] p-6 flex flex-wrap items-center justify-between gap-4">
-                <div>
+              <div className="rounded-md border border-white/[0.08] bg-[#111114] p-6 flex flex-wrap items-center justify-between gap-4">
+                <div className="max-w-xl">
                   <h2 className="font-display text-base font-semibold text-white">
                     Database & Storefront Backups (Main Admin Only)
                   </h2>
                   <p className="mt-1 text-xs text-slate-400">
-                    Generates an atomic SQLite snapshot and a sanitized JSON export (excludes password hashes & secrets). Only the Main Admin can create or download backups.
+                    Generates an atomic SQLite snapshot and sanitized JSON export, or restore a JSON backup directly. When moving to a host, copy <span className="font-mono-tabular text-amber-400">blank_store.sqlite3</span>, <span className="font-mono-tabular text-amber-400">uploads/</span>, and <span className="font-mono-tabular text-amber-400">.env</span> to keep all products and stock.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  disabled={creatingBackup}
-                  onClick={handleCreateBackup}
-                  className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500 disabled:opacity-60 cursor-pointer"
-                >
-                  <DatabaseBackup className="h-4 w-4" />
-                  <span>{creatingBackup ? 'Creating Snapshot...' : 'Create Backup Now'}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <label className="inline-flex items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-500/20 cursor-pointer">
+                    <DatabaseBackup className="h-4 w-4" />
+                    <span>{restoringBackup ? 'Restoring JSON...' : 'Restore JSON Backup'}</span>
+                    <input
+                      type="file"
+                      accept=".json,application/json"
+                      disabled={restoringBackup}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        handleRestoreBackupJson(f);
+                      }}
+                      className="hidden"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    disabled={creatingBackup}
+                    onClick={handleCreateBackup}
+                    className="inline-flex items-center gap-2 rounded-md bg-[#FAFAFA] px-4 py-2 text-xs font-bold text-[#09090B] hover:bg-zinc-200 disabled:opacity-60 cursor-pointer"
+                  >
+                    <DatabaseBackup className="h-4 w-4" />
+                    <span>{creatingBackup ? 'Creating Snapshot...' : 'Create Backup Now'}</span>
+                  </button>
+                </div>
               </div>
 
-              <div className="rounded-xl border border-white/[0.08] bg-[#12151B] p-6">
+              <div className="rounded-xl border border-white/[0.08] bg-[#111114] p-6">
                 <h3 className="font-display text-sm font-semibold text-white">Available Backup Archives</h3>
                 {backups.length === 0 ? (
                   <p className="mt-4 text-xs text-slate-400">
@@ -2614,7 +2764,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <div className="space-y-6">
               <form
                 onSubmit={handleSaveEnvConfig}
-                className="rounded-xl border border-white/[0.08] bg-[#12151B] p-6 space-y-5"
+                className="rounded-xl border border-white/[0.08] bg-[#111114] p-6 space-y-5"
               >
                 <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.06] pb-4">
                   <div>
@@ -2628,7 +2778,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <button
                     type="button"
                     onClick={handleRestartBotWorker}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#0B0D11] px-3 py-2 text-xs font-medium text-slate-200 hover:border-white/30 hover:text-white cursor-pointer"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#09090B] px-3 py-2 text-xs font-medium text-slate-200 hover:border-white/30 hover:text-white cursor-pointer"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
                     <span>Restart Bot Worker</span>
@@ -2636,7 +2786,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
 
                 <div className="grid gap-4 sm:grid-cols-2">
-                  <div className="sm:col-span-2 rounded-lg border border-white/10 bg-[#0B0D11] p-4 space-y-2">
+                  <div className="sm:col-span-2 rounded-lg border border-white/10 bg-[#09090B] p-4 space-y-2">
                     <div className="flex items-center justify-between">
                       <label className="text-xs font-medium text-slate-200">
                         Discord Bot Token (Write-Only)
@@ -2654,7 +2804,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       value={envTokenInput}
                       onChange={(e) => setEnvTokenInput(e.target.value)}
                       placeholder="Paste new Discord bot token to set/rotate (leave blank to keep current)"
-                      className="w-full rounded-lg border border-white/10 bg-[#12151B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-blue-500 focus:outline-none"
+                      className="w-full rounded-lg border border-white/10 bg-[#111114] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
                     />
                   </div>
 
@@ -2665,7 +2815,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       value={envConfig.guildId}
                       onChange={(e) => setEnvConfig({ ...envConfig, guildId: e.target.value })}
                       placeholder="15–22 digit Discord ID"
-                      className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 font-mono-tabular text-xs text-white focus:border-blue-500 focus:outline-none"
+                      className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
                     />
                   </div>
                   <div>
@@ -2677,7 +2827,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         setEnvConfig({ ...envConfig, ownerDiscordId: e.target.value })
                       }
                       placeholder="15–22 digit Discord ID"
-                      className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 font-mono-tabular text-xs text-white focus:border-blue-500 focus:outline-none"
+                      className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
                     />
                   </div>
 
@@ -2688,7 +2838,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       value={envConfig.staffRoleId}
                       onChange={(e) => setEnvConfig({ ...envConfig, staffRoleId: e.target.value })}
                       placeholder="15–22 digit Discord Role ID"
-                      className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 font-mono-tabular text-xs text-white focus:border-blue-500 focus:outline-none"
+                      className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
                     />
                   </div>
                   <div>
@@ -2700,7 +2850,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         setEnvConfig({ ...envConfig, verifiedRoleId: e.target.value })
                       }
                       placeholder="15–22 digit Discord Role ID"
-                      className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 font-mono-tabular text-xs text-white focus:border-blue-500 focus:outline-none"
+                      className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
                     />
                   </div>
 
@@ -2715,7 +2865,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         setEnvConfig({ ...envConfig, unverifiedRoleId: e.target.value })
                       }
                       placeholder="15–22 digit Unverified Role ID"
-                      className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 font-mono-tabular text-xs text-white focus:border-blue-500 focus:outline-none"
+                      className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
                     />
                   </div>
                   <div>
@@ -2727,7 +2877,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         setEnvConfig({ ...envConfig, verifyChannelId: e.target.value })
                       }
                       placeholder="15–22 digit Channel ID"
-                      className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 font-mono-tabular text-xs text-white focus:border-blue-500 focus:outline-none"
+                      className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
                     />
                   </div>
                   <div>
@@ -2739,7 +2889,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         setEnvConfig({ ...envConfig, orderCategoryId: e.target.value })
                       }
                       placeholder="15–22 digit Category ID"
-                      className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 font-mono-tabular text-xs text-white focus:border-blue-500 focus:outline-none"
+                      className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
                     />
                   </div>
 
@@ -2750,7 +2900,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       value={envConfig.logChannelId}
                       onChange={(e) => setEnvConfig({ ...envConfig, logChannelId: e.target.value })}
                       placeholder="15–22 digit Log Channel ID"
-                      className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 font-mono-tabular text-xs text-white focus:border-blue-500 focus:outline-none"
+                      className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
                     />
                   </div>
                   <div className="sm:col-span-2 grid grid-cols-3 gap-3">
@@ -2761,7 +2911,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         required
                         value={envConfig.shopName}
                         onChange={(e) => setEnvConfig({ ...envConfig, shopName: e.target.value })}
-                        className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                        className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                       />
                     </div>
                     <div>
@@ -2772,7 +2922,165 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         maxLength={6}
                         value={envConfig.currency}
                         onChange={(e) => setEnvConfig({ ...envConfig, currency: e.target.value })}
-                        className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 font-mono-tabular text-xs text-white focus:border-blue-500 focus:outline-none"
+                        className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-2 border-t border-white/[0.06] pt-4">
+                  <div>
+                    <label className="text-xs font-medium text-slate-300">LTC_ADDRESS (Litecoin)</label>
+                    <input
+                      type="text"
+                      value={envConfig.ltcAddress || ''}
+                      onChange={(e) => setEnvConfig({ ...envConfig, ltcAddress: e.target.value })}
+                      placeholder="Litecoin deposit address"
+                      className="mt-1.5 w-full rounded-md border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-slate-300">BTC_ADDRESS (Bitcoin)</label>
+                    <input
+                      type="text"
+                      value={envConfig.btcAddress || ''}
+                      onChange={(e) => setEnvConfig({ ...envConfig, btcAddress: e.target.value })}
+                      placeholder="Bitcoin deposit address"
+                      className="mt-1.5 w-full rounded-md border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-slate-300">ETH_ADDRESS (Ethereum)</label>
+                    <input
+                      type="text"
+                      value={envConfig.ethAddress || ''}
+                      onChange={(e) => setEnvConfig({ ...envConfig, ethAddress: e.target.value })}
+                      placeholder="Ethereum deposit address"
+                      className="mt-1.5 w-full rounded-md border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-slate-300">SOL_ADDRESS (Solana)</label>
+                    <input
+                      type="text"
+                      value={envConfig.solAddress || ''}
+                      onChange={(e) => setEnvConfig({ ...envConfig, solAddress: e.target.value })}
+                      placeholder="Solana deposit address"
+                      className="mt-1.5 w-full rounded-md border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white focus:border-amber-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {/* Stripe Card Payment Setup */}
+                <div className="rounded-lg border border-indigo-500/25 bg-[#09090B] p-4 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-display text-sm font-semibold text-white">
+                        Stripe Card Payments Setup
+                      </h3>
+                      <p className="mt-0.5 text-xs text-slate-400">
+                        Paste your Stripe API keys whenever you are ready to accept card payments. Webhook URL:{' '}
+                        <span className="font-mono-tabular text-indigo-300">/api/webhooks/stripe</span>
+                      </p>
+                    </div>
+                    <span
+                      className={`rounded px-2.5 py-1 font-mono-tabular text-[11px] font-semibold ${
+                        envConfig.stripeSecretConfigured
+                          ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                          : 'bg-amber-500/10 text-amber-300 border border-amber-500/30'
+                      }`}
+                    >
+                      {envConfig.stripeSecretConfigured ? 'STRIPE ACTIVE' : 'WAITING FOR SECRET KEY'}
+                    </span>
+                  </div>
+
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-medium text-slate-200">
+                          STRIPE_SECRET_KEY (Write-Only)
+                        </label>
+                        <span className="font-mono-tabular text-[11px] text-slate-400">
+                          {envConfig.stripeSecretHint}
+                        </span>
+                      </div>
+                      <input
+                        type="password"
+                        value={envStripeSecret}
+                        onChange={(e) => setEnvStripeSecret(e.target.value)}
+                        placeholder="sk_live_... or sk_test_... (leave blank to keep)"
+                        className="mt-1.5 w-full rounded-md border border-white/10 bg-[#111114] px-3 py-2 font-mono-tabular text-xs text-white focus:border-indigo-400 focus:outline-none"
+                      />
+                      {envConfig.stripeSecretConfigured && (
+                        <label className="mt-1.5 inline-flex items-center gap-2 text-[11px] text-slate-400 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={clearStripeSecret}
+                            onChange={(e) => setClearStripeSecret(e.target.checked)}
+                            className="accent-red-500"
+                          />
+                          <span>Clear saved Stripe Secret Key</span>
+                        </label>
+                      )}
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-medium text-slate-200">
+                          STRIPE_WEBHOOK_SECRET (Write-Only)
+                        </label>
+                        <span className="font-mono-tabular text-[11px] text-slate-400">
+                          {envConfig.stripeWebhookHint}
+                        </span>
+                      </div>
+                      <input
+                        type="password"
+                        value={envStripeWebhook}
+                        onChange={(e) => setEnvStripeWebhook(e.target.value)}
+                        placeholder="whsec_... (optional for instant webhook fulfillment)"
+                        className="mt-1.5 w-full rounded-md border border-white/10 bg-[#111114] px-3 py-2 font-mono-tabular text-xs text-white focus:border-indigo-400 focus:outline-none"
+                      />
+                      {envConfig.stripeWebhookConfigured && (
+                        <label className="mt-1.5 inline-flex items-center gap-2 text-[11px] text-slate-400 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={clearStripeWebhook}
+                            onChange={(e) => setClearStripeWebhook(e.target.checked)}
+                            className="accent-red-500"
+                          />
+                          <span>Clear saved Webhook Secret</span>
+                        </label>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="text-xs font-medium text-slate-300">
+                        STRIPE_PUBLISHABLE_KEY (Optional pk_...)
+                      </label>
+                      <input
+                        type="text"
+                        value={envConfig.stripePublishableKey || ''}
+                        onChange={(e) =>
+                          setEnvConfig({ ...envConfig, stripePublishableKey: e.target.value })
+                        }
+                        placeholder="pk_live_... or pk_test_..."
+                        className="mt-1.5 w-full rounded-md border border-white/10 bg-[#111114] px-3 py-2 font-mono-tabular text-xs text-white focus:border-indigo-400 focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-xs font-medium text-slate-300">
+                        STRIPE_CURRENCY (3-letter ISO)
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={3}
+                        value={envConfig.stripeCurrency || 'usd'}
+                        onChange={(e) =>
+                          setEnvConfig({ ...envConfig, stripeCurrency: e.target.value })
+                        }
+                        placeholder="usd"
+                        className="mt-1.5 w-full rounded-md border border-white/10 bg-[#111114] px-3 py-2 font-mono-tabular text-xs text-white lowercase focus:border-indigo-400 focus:outline-none"
                       />
                     </div>
                   </div>
@@ -2786,7 +3094,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     onChange={(e) =>
                       setEnvConfig({ ...envConfig, paymentInstructions: e.target.value })
                     }
-                    className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                    className="mt-1.5 w-full rounded-md border border-white/10 bg-[#09090B] px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                   />
                 </div>
 
@@ -2794,7 +3102,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <button
                     type="submit"
                     disabled={savingEnvConfig}
-                    className="rounded-lg bg-blue-600 px-5 py-2 text-xs font-semibold text-white hover:bg-blue-500 disabled:opacity-60 cursor-pointer"
+                    className="rounded-md bg-[#FAFAFA] px-5 py-2 text-xs font-bold text-[#09090B] hover:bg-zinc-200 disabled:opacity-60 cursor-pointer"
                   >
                     {savingEnvConfig ? 'Saving Configuration...' : 'Save Env & Bot Config'}
                   </button>
@@ -2812,7 +3120,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <div className="grid gap-6 lg:grid-cols-2 items-start">
                 <form
                   onSubmit={handleChangeAdminPassword}
-                  className="rounded-xl border border-white/[0.08] bg-[#12151B] p-6 space-y-4"
+                  className="rounded-xl border border-white/[0.08] bg-[#111114] p-6 space-y-4"
                 >
                   <div className="flex items-center gap-2">
                     <Lock className="h-4 w-4 text-blue-400" />
@@ -2832,7 +3140,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         value={currPass}
                         onChange={(e) => setCurrPass(e.target.value)}
                         placeholder="Current Password"
-                        className="w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                        className="w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                       />
                       <input
                         type="password"
@@ -2841,7 +3149,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         value={nextPass}
                         onChange={(e) => setNextPass(e.target.value)}
                         placeholder="New Password (min 8 chars)"
-                        className="w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                        className="w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                       />
                       <input
                         type="password"
@@ -2850,11 +3158,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         value={confirmPass}
                         onChange={(e) => setConfirmPass(e.target.value)}
                         placeholder="Confirm New Password"
-                        className="w-full rounded-lg border border-white/10 bg-[#0B0D11] px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                        className="w-full rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                       />
                       <button
                         type="submit"
-                        className="w-full rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500 cursor-pointer"
+                        className="w-full rounded-lg bg-[#FAFAFA] px-4 py-2 text-xs font-bold text-[#09090B] hover:bg-zinc-200 cursor-pointer"
                       >
                         Update Admin Password
                       </button>
@@ -2862,7 +3170,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   )}
                 </form>
 
-                <div className="rounded-xl border border-white/[0.08] bg-[#12151B] p-6 space-y-4">
+                <div className="rounded-xl border border-white/[0.08] bg-[#111114] p-6 space-y-4">
                   <div className="flex items-center gap-2">
                     <KeyRound className="h-4 w-4 text-emerald-400" />
                     <h3 className="font-display text-sm font-semibold text-white">

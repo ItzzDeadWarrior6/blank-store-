@@ -51,13 +51,47 @@ PAYMENT_INSTRUCTIONS = os.getenv(
     "Contact staff for payment instructions, then submit your payment reference.",
 )
 OWNER_DISCORD_ID = os.getenv("OWNER_DISCORD_ID", "").strip()
+LTC_ADDRESS = os.getenv("LTC_ADDRESS", "").strip()
+BTC_ADDRESS = os.getenv("BTC_ADDRESS", "").strip()
+ETH_ADDRESS = os.getenv("ETH_ADDRESS", "").strip()
+SOL_ADDRESS = os.getenv("SOL_ADDRESS", "").strip()
+STRIPE_SECRET_KEY = os.getenv("STRIPE_SECRET_KEY", "").strip()
+STRIPE_PUBLISHABLE_KEY = os.getenv("STRIPE_PUBLISHABLE_KEY", "").strip()
+STRIPE_WEBHOOK_SECRET = os.getenv("STRIPE_WEBHOOK_SECRET", "").strip()
+STRIPE_CURRENCY = (os.getenv("STRIPE_CURRENCY", "usd").strip().lower() or "usd")
 DATABASE = os.getenv("SHOP_DATABASE", "blank_store.sqlite3")
 MAX_CART_QUANTITY = 25
-EMBED_COLOR = 0x3B82F6
+VALID_CRYPTO_METHODS = ("LTC", "BTC", "ETH", "SOL")
+CRYPTO_NAMES = {
+    "LTC": "Litecoin (LTC)",
+    "BTC": "Bitcoin (BTC)",
+    "ETH": "Ethereum (ETH)",
+    "SOL": "Solana (SOL)",
+    "STRIPE": "Stripe Card (STRIPE)",
+}
+EMBED_COLOR = 0xD97706
 SUCCESS_COLOR = 0x10B981
 WARN_COLOR = 0xF59E0B
 ERROR_COLOR = 0xEF4444
 # ------------------------------------------------------------------
+
+
+def get_crypto_addresses() -> dict[str, str]:
+    return {
+        "LTC": LTC_ADDRESS,
+        "BTC": BTC_ADDRESS,
+        "ETH": ETH_ADDRESS,
+        "SOL": SOL_ADDRESS,
+    }
+
+
+def format_payment_method_label(method: str) -> str:
+    code = (method or "").strip().upper()
+    if code in CRYPTO_NAMES:
+        return CRYPTO_NAMES[code]
+    if code == "MANUAL_TICKET":
+        return "Manual Ticket"
+    return method or "Manual"
 
 intents = discord.Intents.default()
 intents.guilds = True
@@ -153,14 +187,15 @@ def generate_receipt_image(
     total: float,
     status: str,
     payment_ref: str = "",
+    payment_method: str = "",
     created_at: str = "",
     notes: str = "",
     paid_mark: Optional[str] = None,
 ) -> io.BytesIO:
     width = 760
     line_count = max(1, len(items))
-    height = 470 + (line_count * 38) + (44 if notes else 0)
-    img = Image.new("RGB", (width, height), color=(11, 13, 17))
+    height = 496 + (line_count * 38) + (44 if notes else 0)
+    img = Image.new("RGB", (width, height), color=(9, 9, 11))
     draw = ImageDraw.Draw(img)
 
     font_title = _load_font(28, bold=True)
@@ -173,23 +208,23 @@ def generate_receipt_image(
     # Outer receipt card
     draw.rounded_rectangle(
         [(24, 24), (width - 24, height - 24)],
-        radius=14,
-        fill=(18, 21, 27),
-        outline=(45, 52, 66),
+        radius=6,
+        fill=(17, 17, 20),
+        outline=(45, 45, 52),
         width=2,
     )
 
     # Header bar
-    draw.text((48, 48), SHOP_NAME, fill=(241, 243, 246), font=font_title)
-    draw.text((width - 220, 54), invoice_number, fill=(96, 165, 250), font=font_h2)
+    draw.text((48, 48), SHOP_NAME, fill=(250, 250, 250), font=font_title)
+    draw.text((width - 220, 54), invoice_number, fill=(245, 158, 11), font=font_h2)
     draw.text(
         (48, 86),
         f"Official Store Receipt · {(created_at or now())[:10]}",
-        fill=(148, 163, 184),
+        fill=(161, 161, 170),
         font=font_small,
     )
 
-    draw.line([(48, 118), (width - 48, 118)], fill=(38, 44, 58), width=1)
+    draw.line([(48, 118), (width - 48, 118)], fill=(39, 39, 46), width=1)
 
     is_paid = (
         paid_mark.upper() == "PAID"
@@ -199,35 +234,37 @@ def generate_receipt_image(
     stamp_label = "PAID" if is_paid else "UNPAID"
     stamp_sub = "PAYMENT VERIFIED" if is_paid else "PAYMENT DUE"
     stamp_color = (16, 185, 129) if is_paid else (239, 68, 68)
+    method_label = format_payment_method_label(payment_method)
 
     # Metadata block
-    draw.text((48, 136), f"Customer: {customer}", fill=(241, 243, 246), font=font_body)
-    draw.text((48, 162), f"Order Mode: {order_type}", fill=(148, 163, 184), font=font_body)
+    draw.text((48, 136), f"Customer: {customer}", fill=(250, 250, 250), font=font_body)
+    draw.text((48, 162), f"Payment Method: {method_label}", fill=(245, 158, 11), font=font_body)
+    draw.text((48, 188), f"Order Mode: {order_type}", fill=(161, 161, 170), font=font_small)
     draw.text((420, 136), f"Status: {status.upper()}", fill=(52, 211, 153) if is_paid else (251, 191, 36), font=font_body)
-    draw.text((420, 162), f"Ref: {payment_ref or 'Pending'}", fill=(148, 163, 184), font=font_body)
+    draw.text((420, 162), f"TXID / Ref: {payment_ref or 'Pending'}", fill=(161, 161, 170), font=font_body)
 
-    draw.line([(48, 198), (width - 48, 198)], fill=(38, 44, 58), width=1)
+    draw.line([(48, 222), (width - 48, 222)], fill=(39, 39, 46), width=1)
 
     # Table headers
-    y = 216
-    draw.text((48, y), "ITEM", fill=(148, 163, 184), font=font_small)
-    draw.text((470, y), "QTY", fill=(148, 163, 184), font=font_small)
-    draw.text((590, y), "AMOUNT", fill=(148, 163, 184), font=font_small)
+    y = 240
+    draw.text((48, y), "ITEM", fill=(161, 161, 170), font=font_small)
+    draw.text((470, y), "QTY", fill=(161, 161, 170), font=font_small)
+    draw.text((590, y), "AMOUNT", fill=(161, 161, 170), font=font_small)
     y += 28
 
     for name, qty, unit_price in items:
         line_total = qty * unit_price
-        draw.text((48, y), str(name)[:44], fill=(241, 243, 246), font=font_body)
-        draw.text((476, y), str(qty), fill=(203, 213, 225), font=font_body)
-        draw.text((590, y), cash(line_total), fill=(241, 243, 246), font=font_body)
+        draw.text((48, y), str(name)[:44], fill=(250, 250, 250), font=font_body)
+        draw.text((476, y), str(qty), fill=(212, 212, 216), font=font_body)
+        draw.text((590, y), cash(line_total), fill=(250, 250, 250), font=font_body)
         y += 34
 
     y += 8
-    draw.line([(48, y), (width - 48, y)], fill=(38, 44, 58), width=1)
+    draw.line([(48, y), (width - 48, y)], fill=(39, 39, 46), width=1)
     y += 18
 
-    draw.text((420, y), "Subtotal:", fill=(148, 163, 184), font=font_body)
-    draw.text((590, y), cash(subtotal), fill=(241, 243, 246), font=font_body)
+    draw.text((420, y), "Subtotal:", fill=(161, 161, 170), font=font_body)
+    draw.text((590, y), cash(subtotal), fill=(250, 250, 250), font=font_body)
     y += 26
 
     if discount_amount > 0:
@@ -236,16 +273,16 @@ def generate_receipt_image(
         draw.text((590, y), f"-{cash(discount_amount)}", fill=(52, 211, 153), font=font_body)
         y += 26
 
-    draw.text((420, y + 4), "Total:", fill=(241, 243, 246), font=font_h2)
-    draw.text((590, y + 4), cash(total), fill=(96, 165, 250), font=font_h2)
+    draw.text((420, y + 4), "Total:", fill=(250, 250, 250), font=font_h2)
+    draw.text((590, y + 4), cash(total), fill=(245, 158, 11), font=font_h2)
 
     if notes:
-        draw.text((48, y + 42), f"Notes: {notes[:78]}", fill=(148, 163, 184), font=font_small)
+        draw.text((48, y + 42), f"Notes: {notes[:78]}", fill=(161, 161, 170), font=font_small)
 
     draw.text(
         (48, height - 54),
         f"{SHOP_NAME} · Verified Digital Receipt · Non-Deletable Audit Record",
-        fill=(100, 116, 139),
+        fill=(113, 113, 122),
         font=font_small,
     )
 
@@ -254,12 +291,12 @@ def generate_receipt_image(
     s_draw = ImageDraw.Draw(stamp_rgba)
     s_col_outer = (*stamp_color, 215)
     s_col_fill = (*stamp_color, 22)
-    s_draw.rounded_rectangle([(4, 4), (205, 83)], radius=10, fill=s_col_fill, outline=s_col_outer, width=4)
-    s_draw.rounded_rectangle([(10, 10), (199, 77)], radius=7, outline=(*stamp_color, 150), width=1)
+    s_draw.rounded_rectangle([(4, 4), (205, 83)], radius=8, fill=s_col_fill, outline=s_col_outer, width=4)
+    s_draw.rounded_rectangle([(10, 10), (199, 77)], radius=5, outline=(*stamp_color, 150), width=1)
     s_draw.text((105, 36), stamp_label, fill=s_col_outer, font=font_stamp, anchor="mm")
     s_draw.text((105, 62), stamp_sub, fill=s_col_outer, font=font_stamp_sub, anchor="mm")
     rotated = stamp_rgba.rotate(12, expand=True, resample=Image.BICUBIC)
-    img.paste(rotated, (58, max(255, height - 185)), rotated)
+    img.paste(rotated, (58, max(280, height - 185)), rotated)
 
     buf = io.BytesIO()
     img.save(buf, format="PNG")
@@ -270,7 +307,7 @@ def generate_receipt_image(
 async def build_order_receipt_file(order_id: int) -> Optional[discord.File]:
     row = await one(
         """SELECT id, customer_username, user_id, order_type, total, discount_code,
-                  discount_amount, status, payment_reference, notes, created_at
+                  discount_amount, status, payment_reference, payment_method, notes, created_at
            FROM orders WHERE id=?""",
         (order_id,),
     )
@@ -292,8 +329,9 @@ async def build_order_receipt_file(order_id: int) -> Optional[discord.File]:
         total=float(row[4]),
         status=row[7],
         payment_ref=row[8] or "",
-        created_at=row[10] or "",
-        notes=row[9] or "",
+        payment_method=row[9] or "",
+        created_at=row[11] or "",
+        notes=row[10] or "",
     )
     return discord.File(buf, filename=f"receipt_{order_id}.png")
 
@@ -345,6 +383,12 @@ async def init_db():
       guild_id INTEGER NOT NULL,
       user_id INTEGER NOT NULL,
       code TEXT NOT NULL,
+      PRIMARY KEY(guild_id, user_id)
+    );
+    CREATE TABLE IF NOT EXISTS discord_cart_payments(
+      guild_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      payment_method TEXT NOT NULL,
       PRIMARY KEY(guild_id, user_id)
     );
     CREATE TABLE IF NOT EXISTS discounts(
@@ -453,7 +497,7 @@ async def get_owner_discord_id() -> str:
 async def sync_runtime_config():
     global TOKEN, SHOP_NAME, CURRENCY, STAFF_ROLE_ID, VERIFIED_ROLE_ID, UNVERIFIED_ROLE_ID
     global VERIFY_CHANNEL_ID, ORDER_CATEGORY_ID, LOG_CHANNEL_ID, GUILD_ID
-    global PAYMENT_INSTRUCTIONS, OWNER_DISCORD_ID
+    global PAYMENT_INSTRUCTIONS, OWNER_DISCORD_ID, LTC_ADDRESS, BTC_ADDRESS, ETH_ADDRESS, SOL_ADDRESS
 
     rows = await many("SELECT key, value FROM shop_settings")
     cfg = {k: v for k, v in rows if v is not None}
@@ -471,6 +515,11 @@ async def sync_runtime_config():
         PAYMENT_INSTRUCTIONS = cfg["payment_instructions"].strip()
     if "owner_discord_id" in cfg:
         OWNER_DISCORD_ID = cfg["owner_discord_id"].strip()
+
+    LTC_ADDRESS = (cfg.get("ltc_address") or os.getenv("LTC_ADDRESS", "")).strip()
+    BTC_ADDRESS = (cfg.get("btc_address") or os.getenv("BTC_ADDRESS", "")).strip()
+    ETH_ADDRESS = (cfg.get("eth_address") or os.getenv("ETH_ADDRESS", "")).strip()
+    SOL_ADDRESS = (cfg.get("sol_address") or os.getenv("SOL_ADDRESS", "")).strip()
 
     def _int_val(db_key: str, current: int) -> int:
         raw = cfg.get(db_key, "").strip()
@@ -1044,10 +1093,60 @@ class DiscountModal(discord.ui.Modal, title="Apply Discount Voucher"):
         await interaction.response.edit_message(embed=embed, view=view)
 
 
+class CryptoCartSelect(discord.ui.Select):
+    def __init__(self, current_method: str = ""):
+        addrs = get_crypto_addresses()
+        options = [
+            discord.SelectOption(
+                label="Litecoin (LTC)",
+                value="LTC",
+                description=(addrs["LTC"][:95] if addrs["LTC"] else "Ask staff for LTC address"),
+                default=(current_method == "LTC"),
+            ),
+            discord.SelectOption(
+                label="Bitcoin (BTC)",
+                value="BTC",
+                description=(addrs["BTC"][:95] if addrs["BTC"] else "Ask staff for BTC address"),
+                default=(current_method == "BTC"),
+            ),
+            discord.SelectOption(
+                label="Ethereum (ETH)",
+                value="ETH",
+                description=(addrs["ETH"][:95] if addrs["ETH"] else "Ask staff for ETH address"),
+                default=(current_method == "ETH"),
+            ),
+            discord.SelectOption(
+                label="Solana (SOL)",
+                value="SOL",
+                description=(addrs["SOL"][:95] if addrs["SOL"] else "Ask staff for SOL address"),
+                default=(current_method == "SOL"),
+            ),
+        ]
+        super().__init__(
+            placeholder="Select Cryptocurrency (LTC / BTC / ETH / SOL)...",
+            min_values=1,
+            max_values=1,
+            options=options,
+        )
+
+    async def callback(self, interaction: discord.Interaction):
+        chosen = self.values[0]
+        await execute(
+            """INSERT INTO discord_cart_payments(guild_id, user_id, payment_method) VALUES(?,?,?)
+               ON CONFLICT(guild_id, user_id) DO UPDATE SET payment_method=excluded.payment_method""",
+            (interaction.guild_id, interaction.user.id, chosen),
+        )
+        embed, view = await build_cart_embed_and_view(interaction.guild_id, interaction.user.id)
+        await interaction.response.edit_message(embed=embed, view=view)
+
+
 class CartControlsView(discord.ui.View):
-    def __init__(self, user_id: int, has_coupon: bool):
+    def __init__(self, user_id: int, has_coupon: bool, selected_crypto: str = ""):
         super().__init__(timeout=180)
         self.user_id = user_id
+        self.selected_crypto = selected_crypto
+
+        self.add_item(CryptoCartSelect(selected_crypto))
 
         place_btn = discord.ui.Button(label="Place Order", style=discord.ButtonStyle.success)
         place_btn.callback = self.on_place_order
@@ -1087,11 +1186,25 @@ class CartControlsView(discord.ui.View):
         await interaction.response.edit_message(embed=embed, view=view)
 
     async def on_place_order(self, interaction: discord.Interaction):
+        pay_row = await one(
+            "SELECT payment_method FROM discord_cart_payments WHERE guild_id=? AND user_id=?",
+            (interaction.guild_id, interaction.user.id),
+        )
+        chosen_crypto = pay_row[0] if pay_row and pay_row[0] in VALID_CRYPTO_METHODS else ""
+        if not chosen_crypto:
+            return await interaction.response.send_message(
+                embed=make_embed(
+                    "Select Crypto First",
+                    "Please choose **LTC**, **BTC**, **ETH**, or **SOL** in the dropdown above before placing your order.",
+                    WARN_COLOR,
+                ),
+                ephemeral=True,
+            )
         coupon_row = await one(
             "SELECT code FROM discord_cart_coupons WHERE guild_id=? AND user_id=?",
             (interaction.guild_id, interaction.user.id),
         )
-        await create_autobuy_order(interaction, coupon_row[0] if coupon_row else "")
+        await create_autobuy_order(interaction, coupon_row[0] if coupon_row else "", chosen_crypto)
 
     async def on_clear(self, interaction: discord.Interaction):
         await execute(
@@ -1102,11 +1215,16 @@ class CartControlsView(discord.ui.View):
             "DELETE FROM discord_cart_coupons WHERE guild_id=? AND user_id=?",
             (interaction.guild_id, interaction.user.id),
         )
+        await execute(
+            "DELETE FROM discord_cart_payments WHERE guild_id=? AND user_id=?",
+            (interaction.guild_id, interaction.user.id),
+        )
         embed, view = await build_cart_embed_and_view(interaction.guild_id, interaction.user.id)
         await interaction.response.edit_message(embed=embed, view=view)
 
 
 async def build_cart_embed_and_view(guild_id: int, user_id: int):
+    await sync_runtime_config()
     rows = await many(
         """SELECT c.product_id, c.quantity, p.name, p.price, COALESCE(p.delivery_type, 'automatic')
            FROM discord_carts c JOIN products p ON p.id=c.product_id
@@ -1126,6 +1244,12 @@ async def build_cart_embed_and_view(guild_id: int, user_id: int):
         "SELECT code FROM discord_cart_coupons WHERE guild_id=? AND user_id=?",
         (guild_id, user_id),
     )
+    pay_row = await one(
+        "SELECT payment_method FROM discord_cart_payments WHERE guild_id=? AND user_id=?",
+        (guild_id, user_id),
+    )
+    selected_crypto = pay_row[0] if pay_row and pay_row[0] in VALID_CRYPTO_METHODS else ""
+
     applied_code = ""
     discount_amount = 0.0
     if coupon_row:
@@ -1147,10 +1271,36 @@ async def build_cart_embed_and_view(guild_id: int, user_id: int):
     if applied_code:
         embed.add_field(name=f"Coupon ({applied_code})", value=f"-{cash(discount_amount)}", inline=True)
     embed.add_field(name="Total", value=cash(total), inline=True)
-    return embed, CartControlsView(user_id, bool(applied_code))
+    if selected_crypto:
+        wallet = get_crypto_addresses().get(selected_crypto, "")
+        wallet_disp = f"`{wallet}`" if wallet else "_Ask staff for wallet address in ticket_"
+        embed.add_field(
+            name=f"Selected Crypto: {format_payment_method_label(selected_crypto)}",
+            value=wallet_disp,
+            inline=False,
+        )
+    else:
+        embed.add_field(
+            name="Payment Method Required",
+            value="Choose LTC, BTC, ETH, or SOL below before placing order.",
+            inline=False,
+        )
+    return embed, CartControlsView(user_id, bool(applied_code), selected_crypto)
 
 
-async def create_autobuy_order(interaction: discord.Interaction, discount_code: str = ""):
+async def create_autobuy_order(
+    interaction: discord.Interaction, discount_code: str = "", payment_method: str = ""
+):
+    await sync_runtime_config()
+    if payment_method not in VALID_CRYPTO_METHODS:
+        return await interaction.response.send_message(
+            embed=make_embed(
+                "Crypto Selection Required",
+                "Select LTC, BTC, ETH, or SOL before placing your order.",
+                WARN_COLOR,
+            ),
+            ephemeral=True,
+        )
     cart = await many(
         """SELECT c.product_id, c.quantity, p.name, p.price, COALESCE(p.delivery_type, 'automatic')
            FROM discord_carts c JOIN products p ON p.id=c.product_id
@@ -1196,7 +1346,7 @@ async def create_autobuy_order(interaction: discord.Interaction, discount_code: 
         """INSERT INTO orders(
              guild_id, user_id, web_user_id, customer_username, order_type,
              total, discount_code, discount_amount, status, payment_method, receipt_posted, created_at, updated_at
-           ) VALUES(?,?,?,?, 'auto_buy', ?,?,?, 'awaiting_payment', 'auto_buy', 1, ?, ?)""",
+           ) VALUES(?,?,?,?, 'auto_buy', ?,?,?, 'awaiting_payment', ?, 1, ?, ?)""",
         (
             str(interaction.guild_id),
             interaction.user.id,
@@ -1205,6 +1355,7 @@ async def create_autobuy_order(interaction: discord.Interaction, discount_code: 
             total,
             valid_code,
             discount_amount,
+            payment_method,
             ts,
             ts,
         ),
@@ -1221,6 +1372,10 @@ async def create_autobuy_order(interaction: discord.Interaction, discount_code: 
     )
     await db.execute(
         "DELETE FROM discord_cart_coupons WHERE guild_id=? AND user_id=?",
+        (interaction.guild_id, interaction.user.id),
+    )
+    await db.execute(
+        "DELETE FROM discord_cart_payments WHERE guild_id=? AND user_id=?",
         (interaction.guild_id, interaction.user.id),
     )
     if valid_code:
@@ -1246,19 +1401,23 @@ async def create_autobuy_order(interaction: discord.Interaction, discount_code: 
         details,
         total,
         discount_amount,
+        payment_method,
     )
+
+    wallet = get_crypto_addresses().get(payment_method, "")
+    wallet_line = f"\n**Send {payment_method} To:** `{wallet}`" if wallet else ""
 
     dm_file = await build_order_receipt_file(order_id)
     dm_embed = make_embed(
         f"{SHOP_NAME} · Order #{order_id} Details",
-        f"{details}\n\n**Ticket:** {channel.mention}\n**Status Stamp:** `UNPAID`",
+        f"{details}{wallet_line}\n\n**Payment Method:** `{format_payment_method_label(payment_method)}`\n**Ticket:** {channel.mention}\n**Status Stamp:** `UNPAID`",
         EMBED_COLOR,
     )
     if dm_file:
         dm_embed.set_image(url=f"attachment://receipt_{order_id}.png")
     await try_dm_user(interaction.user, dm_embed, dm_file)
 
-    reply_text = f"Proceed to {channel.mention} to submit your payment reference. Your receipt image is attached inside."
+    reply_text = f"Proceed to {channel.mention} to pay via **{format_payment_method_label(payment_method)}** and submit your TXID."
     if manual_note:
         reply_text += f"\n\n**Manual Delivery:** {manual_note}"
     await interaction.response.send_message(
@@ -1269,15 +1428,16 @@ async def create_autobuy_order(interaction: discord.Interaction, discount_code: 
 
 # -------------------------- TICKET SYSTEM (NO CLOSE / DELETE BUTTONS) --------------------------
 
-class PaymentReferenceModal(discord.ui.Modal, title="Submit Payment Reference"):
-    reference = discord.ui.TextInput(label="Transaction ID / Payment Reference", min_length=3, max_length=200)
+class PaymentReferenceModal(discord.ui.Modal):
+    reference = discord.ui.TextInput(label="Transaction ID / TXID", min_length=3, max_length=200)
 
-    def __init__(self, order_id: int):
-        super().__init__()
+    def __init__(self, order_id: int, payment_method: str):
+        super().__init__(title=f"Submit {payment_method} TXID")
         self.order_id = order_id
+        self.payment_method = payment_method
 
     async def on_submit(self, interaction: discord.Interaction):
-        order = await one("SELECT user_id, status FROM orders WHERE id=?", (self.order_id,))
+        order = await one("SELECT user_id, status, payment_method FROM orders WHERE id=?", (self.order_id,))
         if not order or order[0] != interaction.user.id:
             return await interaction.response.send_message(
                 embed=make_embed("Access Denied", "This is not your order.", ERROR_COLOR), ephemeral=True
@@ -1287,14 +1447,24 @@ class PaymentReferenceModal(discord.ui.Modal, title="Submit Payment Reference"):
                 embed=make_embed("Invalid State", "This order is not awaiting payment.", WARN_COLOR),
                 ephemeral=True,
             )
+        chosen_method = (
+            self.payment_method
+            if self.payment_method in VALID_CRYPTO_METHODS
+            else (order[2] if order[2] in VALID_CRYPTO_METHODS else "")
+        )
+        if chosen_method not in VALID_CRYPTO_METHODS:
+            return await interaction.response.send_message(
+                embed=make_embed("Crypto Required", "Please select LTC, BTC, ETH, or SOL first.", WARN_COLOR),
+                ephemeral=True,
+            )
         await execute(
-            "UPDATE orders SET payment_reference=?, status='payment_submitted', updated_at=? WHERE id=?",
-            (self.reference.value, now(), self.order_id),
+            "UPDATE orders SET payment_reference=?, payment_method=?, status='payment_submitted', updated_at=? WHERE id=?",
+            (self.reference.value, chosen_method, now(), self.order_id),
         )
         await interaction.response.send_message(
             embed=make_embed(
                 "Payment Reference Submitted",
-                f"Reference `{self.reference.value}` recorded for Order **#{self.order_id}**.",
+                f"Method: **{format_payment_method_label(chosen_method)}**\nTXID: `{self.reference.value}` recorded for Order **#{self.order_id}**.",
                 SUCCESS_COLOR,
             )
         )
@@ -1302,10 +1472,33 @@ class PaymentReferenceModal(discord.ui.Modal, title="Submit Payment Reference"):
             interaction.guild,
             make_embed(
                 f"Payment Reference · Order #{self.order_id}",
-                f"**Buyer:** {interaction.user.mention}\n**Reference:** `{self.reference.value}`",
+                f"**Buyer:** {interaction.user.mention}\n**Method:** `{chosen_method}`\n**Reference:** `{self.reference.value}`",
                 WARN_COLOR,
             ),
         )
+
+
+class SelectCryptoForOrderView(discord.ui.View):
+    def __init__(self, order_id: int):
+        super().__init__(timeout=180)
+        self.order_id = order_id
+        for code in VALID_CRYPTO_METHODS:
+            btn = discord.ui.Button(label=code, style=discord.ButtonStyle.secondary)
+            btn.callback = self._make_callback(code)
+            self.add_item(btn)
+
+    def _make_callback(self, code: str):
+        async def cb(interaction: discord.Interaction):
+            await sync_runtime_config()
+            wallet = get_crypto_addresses().get(code, "")
+            if wallet:
+                await execute(
+                    "UPDATE orders SET payment_method=?, updated_at=? WHERE id=?",
+                    (code, now(), self.order_id),
+                )
+            await interaction.response.send_modal(PaymentReferenceModal(self.order_id, code))
+
+        return cb
 
 
 class OrderControlView(discord.ui.View):
@@ -1316,7 +1509,7 @@ class OrderControlView(discord.ui.View):
         self.order_id = order_id
 
         pay_btn = discord.ui.Button(
-            label="Submit Payment Reference",
+            label="Submit Payment TXID",
             style=discord.ButtonStyle.primary,
             custom_id=f"blankstore:payref:{order_id}",
         )
@@ -1340,7 +1533,26 @@ class OrderControlView(discord.ui.View):
         self.add_item(reject_btn)
 
     async def on_payref(self, interaction: discord.Interaction):
-        await interaction.response.send_modal(PaymentReferenceModal(self.order_id))
+        await sync_runtime_config()
+        row = await one("SELECT payment_method FROM orders WHERE id=?", (self.order_id,))
+        existing = (row[0] if row else "") or ""
+        if existing in VALID_CRYPTO_METHODS:
+            await interaction.response.send_modal(PaymentReferenceModal(self.order_id, existing))
+        else:
+            addrs = get_crypto_addresses()
+            addr_lines = "\n".join(
+                f"• **{CRYPTO_NAMES[c]}**: `{addrs[c]}`" if addrs[c] else f"• **{CRYPTO_NAMES[c]}**: _Not set_"
+                for c in VALID_CRYPTO_METHODS
+            )
+            await interaction.response.send_message(
+                embed=make_embed(
+                    f"Choose Crypto · Order #{self.order_id}",
+                    f"Select your payment coin first:\n\n{addr_lines}",
+                    EMBED_COLOR,
+                ),
+                view=SelectCryptoForOrderView(self.order_id),
+                ephemeral=True,
+            )
 
     async def on_approve(self, interaction: discord.Interaction):
         if not staff_check(interaction.user):
@@ -1480,6 +1692,7 @@ async def create_order_channel(
     details: str,
     total: float,
     discount_amount: float,
+    payment_method: str = "",
 ) -> discord.TextChannel:
     overwrites = {
         guild.default_role: discord.PermissionOverwrite(view_channel=False),
@@ -1504,13 +1717,21 @@ async def create_order_channel(
     )
     await execute("UPDATE orders SET channel_id=?, receipt_posted=1 WHERE id=?", (str(channel.id), order_id))
 
+    wallet = get_crypto_addresses().get(payment_method, "")
+    wallet_line = (
+        f"\n\n**Deposit Address ({format_payment_method_label(payment_method)}):**\n`{wallet}`"
+        if wallet
+        else ""
+    )
+
     embed = make_embed(
         f"{'Manual Purchase' if order_type == 'manual_ticket' else 'Auto-Buy'} Ticket #{order_id}",
-        f"{details}\n\n**Payment Instructions:**\n{PAYMENT_INSTRUCTIONS}",
+        f"{details}{wallet_line}\n\n**Payment Instructions:**\n{PAYMENT_INSTRUCTIONS}",
         EMBED_COLOR,
         footer=f"{SHOP_NAME} · Audit preserved (no close/delete)",
     )
     embed.add_field(name="Buyer", value=buyer.mention, inline=True)
+    embed.add_field(name="Payment Method", value=format_payment_method_label(payment_method), inline=True)
     embed.add_field(name="Discount", value=cash(discount_amount), inline=True)
     embed.add_field(name="Total", value=cash(total), inline=True)
 
@@ -1524,7 +1745,7 @@ async def create_order_channel(
     log_file = await build_order_receipt_file(order_id)
     log_embed = make_embed(
         f"Ticket #{order_id} Opened ({order_type})",
-        f"**Buyer:** {buyer.mention}\n**Total:** {cash(total)}\n**Channel:** {channel.mention}",
+        f"**Buyer:** {buyer.mention}\n**Method:** `{format_payment_method_label(payment_method)}`\n**Total:** {cash(total)}\n**Channel:** {channel.mention}",
         EMBED_COLOR,
     )
     if log_file:
@@ -2003,7 +2224,8 @@ async def receipt_manual(
         discount_amount=discount_amount,
         total=total,
         status=status_val,
-        payment_ref=payment_method,
+        payment_ref="Manual Entry",
+        payment_method=payment_method,
         created_at=now(),
         notes=notes,
         paid_mark=mark.upper(),
@@ -2011,7 +2233,7 @@ async def receipt_manual(
     rfile = discord.File(buf, filename="manual_receipt.png")
     emb = make_embed(
         f"Manual Receipt · {inv_id} [{mark.upper()}]",
-        f"Issued to **{customer}**",
+        f"Issued to **{customer}** · Payment: **{format_payment_method_label(payment_method)}**",
         SUCCESS_COLOR if mark == "paid" else WARN_COLOR,
     )
     emb.set_image(url="attachment://manual_receipt.png")
@@ -2230,10 +2452,14 @@ async def config_view(interaction: discord.Interaction):
     embed.add_field(name="Order Category ID", value=f"`{ORDER_CATEGORY_ID or 'Not set'}`", inline=True)
     embed.add_field(name="Log Channel ID", value=f"`{LOG_CHANNEL_ID or 'Not set'}`", inline=True)
     embed.add_field(name="Owner Discord ID", value=f"`{OWNER_DISCORD_ID or 'Not set'}`", inline=True)
+    embed.add_field(name="LTC Address", value=f"`{LTC_ADDRESS or 'Not set'}`", inline=False)
+    embed.add_field(name="BTC Address", value=f"`{BTC_ADDRESS or 'Not set'}`", inline=False)
+    embed.add_field(name="ETH Address", value=f"`{ETH_ADDRESS or 'Not set'}`", inline=False)
+    embed.add_field(name="SOL Address", value=f"`{SOL_ADDRESS or 'Not set'}`", inline=False)
     await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
-@bot.tree.command(name="config_set", description="Update shop or Discord ID settings without opening bot files")
+@bot.tree.command(name="config_set", description="Update shop, crypto wallets, or Discord ID settings without opening bot files")
 @app_commands.guild_only()
 @app_commands.checks.has_permissions(administrator=True)
 async def config_set(
@@ -2243,6 +2469,10 @@ async def config_set(
         "currency",
         "payment_instructions",
         "owner_discord_id",
+        "ltc_address",
+        "btc_address",
+        "eth_address",
+        "sol_address",
         "guild_id",
         "staff_role_id",
         "verified_role_id",
@@ -2271,6 +2501,8 @@ async def config_set(
                 ephemeral=True,
             )
         db_key = id_map[setting]
+    elif setting in ("ltc_address", "btc_address", "eth_address", "sol_address"):
+        db_key = setting
     else:
         if not clean:
             return await interaction.response.send_message(
